@@ -4,9 +4,12 @@ from markov.engine.aggregation import (
     actually_built,
     apply_share_floor,
     champion_sample_n,
+    depth_baseline,
     max_set_depth,
     scale_sample_floors,
 )
+from markov.engine.backtest import previous_patches, run_backtest
+from markov.engine.evidence import choose_core, core_contenders, local_check
 from markov.engine.evolution import (
     calculate_item_stats,
     determine_damage_profile,
@@ -38,9 +41,11 @@ from markov.engine.math_utils import (
     hierarchical_tilde,
     late_utility,
     lookup,
+    prob_better,
     score,
     score_path,
     shrink,
+    unknown_utility,
 )
 from markov.engine.pipeline import build_decision
 from markov.engine.stagewise import (
@@ -66,6 +71,7 @@ from markov.engine.validation import (
     active_blacklist,
     append_history,
     compare_metric,
+    last_selected_core,
     load_blacklist,
     load_history,
     previous_calendar_entry,

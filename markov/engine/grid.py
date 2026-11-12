@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter
 
 from markov.engine.aggregation import actually_built
-from markov.engine.math_utils import score_path
 from markov.engine.stagewise import rank_paths
 
 HYPER_GRID = (
@@ -93,33 +92,27 @@ def select_hyperparams(
     cfg: dict,
     grid: dict,
 ) -> tuple[float, float, dict]:
-    """Selects alpha and lambda using holdout validation or grid consensus."""
-    from markov.engine.validation import previous_calendar_entry
+    """Returns the configured alpha and lambda; the grid is a sensitivity report only.
 
-    default_a = float(cfg.get("alpha_rank", 800))
-    default_l = float(cfg.get("lambda_risk", 0.55))
-    prev = previous_calendar_entry(history, today, cfg.get("tier"), champion=cfg.get("champion"))
-    if prev and prev.get("grid"):
-        best = None
-        for spec in prev["grid"].values():
-            core = spec.get("core")
-            alpha = float(spec["alpha"])
-            lam = float(spec["lambda"])
-            today_s = score_path(
-                actually_built(silver, 3), core, p0, p_avg, alpha, cfg["n_min_core"], lam
-            )
-            if not today_s or today_s["U"] is None:
-                continue
-            row = {
-                "status": "holdout",
-                "alpha": alpha,
-                "lambda": lam,
-                "core": core,
-                "U": today_s["U"],
-                "n": today_s["n"],
-            }
-            if best is None or row["U"] > best["U"]:
-                best = row
-        if best is not None:
-            return best["alpha"], best["lambda"], best
-    return consensus_hyperparams(grid, default_a, default_l)
+    The former "holdout" picked the grid cell whose core had the highest U today.
+    U always rises as alpha and lambda fall, so that comparison simply selected the
+    weakest penalty every time. Hyperparameters are a choice of how cautious to be,
+    not something U can rank, so they stay fixed and the grid only reports how many
+    cells agree on the top core.
+    """
+    alpha = float(cfg.get("alpha_rank", 800))
+    lam = float(cfg.get("lambda_risk", 0.55))
+    votes: Counter[str] = Counter(
+        spec["core"] for spec in grid.values() if spec.get("core")
+    )
+    own = grid.get(f"{alpha:g}_{lam:g}") or {}
+    core = own.get("core") or (votes.most_common(1)[0][0] if votes else None)
+    return alpha, lam, {
+        "status": "fixed",
+        "alpha": alpha,
+        "lambda": lam,
+        "core": core,
+        "votes": votes.get(core, 0) if core else 0,
+        "cells": len(grid),
+        "reason": "Configured values; grid cells that agree on the top core are counted.",
+    }

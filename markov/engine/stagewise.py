@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from markov.data.ddragon import is_boots, item_name
-from markov.engine.aggregation import actually_built
+from markov.engine.aggregation import actually_built, depth_baseline
 from markov.engine.evolution import (
     determine_damage_profile,
     get_adaptive_counter_items,
@@ -14,6 +14,7 @@ from markov.engine.math_utils import (
     lookup,
     score,
     score_path,
+    unknown_utility,
 )
 
 ITEMS_BY_TAG = {
@@ -107,7 +108,7 @@ def most_common_extension(
         return None
     return {
         "id": best_id,
-        "U": 0.0,
+        "U": None,
         "n": best_n,
         "fallback": True,
         "source": "most_common",
@@ -131,7 +132,7 @@ def most_common_sixth(silver: dict, core: str, owned: set[str]) -> dict | None:
     best_id = max(counts, key=counts.get)
     return {
         "id": best_id,
-        "U": 0.0,
+        "U": None,
         "n": counts[best_id],
         "fallback": True,
         "source": "most_common",
@@ -149,15 +150,23 @@ def list_boot_candidates(
     n_min: float = 800,
     limit: int = 4,
 ) -> list[dict]:
-    """Lists and scores boot options compatible with the first two core items."""
+    """Lists and scores boot options compatible with the first two core items.
+
+    Each option is scored against the pooled winrate of the competing boot paths
+    (``p0`` / ``p_avg`` are only a fallback when there are none).
+    """
     a, b = first_two.split("_")[:2]
     found: list[dict] = []
     seen: set[str] = set()
-    for path, (games, wins) in actually_built(itemsets, 3, boot=True).items():
+    siblings = {
+        path: row
+        for path, row in actually_built(itemsets, 3, boot=True).items()
+        if a in path.split("_") and b in path.split("_")
+    }
+    base = depth_baseline(siblings, fallback=p_avg)
+    for path, (games, wins) in siblings.items():
         ids = path.split("_")
-        if a not in ids or b not in ids:
-            continue
-        s = score(wins, games, p0, p_avg, alpha, n_min, lam)
+        s = score(wins, games, base, base, alpha, n_min, lam)
         if not s or s["U"] is None:
             continue
         boots = [item_id for item_id in ids if is_boots(items, item_id)]
@@ -266,13 +275,16 @@ def list_late_items(
     """Lists and ranks late items extending a prefix path using hierarchical empirical Bayes."""
     exclude = exclude or set()
     found: list[dict] = []
+    base = depth_baseline(silver_agg, prefix, fallback=p_avg)
+    prior_base = depth_baseline(prior_agg, prefix)
     for path, (games, wins) in silver_agg.items():
         if not path.startswith(prefix + "_"):
             continue
         last = path.split("_")[-1]
         if last in exclude or games < n_min:
             continue
-        tilde = hierarchical_tilde((games, wins), lookup(prior_agg, path), p0, alpha)
+        prior_row = lookup(prior_agg, path) if prior_base is not None else None
+        tilde = hierarchical_tilde((games, wins), prior_row, base, alpha, prior_base)
         if tilde is None:
             continue
         found.append(
@@ -282,7 +294,8 @@ def list_late_items(
                 "n": games,
                 "wr": wins / games,
                 "tilde": tilde,
-                "U": late_utility(tilde, games, p_avg, alpha, lam),
+                "base": base,
+                "U": late_utility(tilde, games, base, alpha, lam),
             }
         )
     found.sort(key=lambda row: row["U"], reverse=True)
@@ -349,15 +362,18 @@ def pick_sixth_legendary(
             bucket[0] += g
             bucket[1] += w
 
+    base = depth_baseline({k: (v[0], v[1]) for k, v in silver_t.items()}, fallback=p_avg)
+    prior_base = depth_baseline({k: (v[0], v[1]) for k, v in prior_t.items()})
+
     best: dict | None = None
     for iid, (games, wins) in silver_t.items():
         if games < n_min:
             continue
-        prior = tuple(prior_t[iid]) if iid in prior_t else None
-        tilde = hierarchical_tilde((games, wins), prior, p0, alpha)
+        prior = tuple(prior_t[iid]) if iid in prior_t and prior_base is not None else None
+        tilde = hierarchical_tilde((games, wins), prior, base, alpha, prior_base)
         if tilde is None:
             continue
-        utility = late_utility(tilde, games, p_avg, alpha, lam)
+        utility = late_utility(tilde, games, base, alpha, lam)
         cand = {
             "id": iid,
             "path": f"{prefix5}_{iid}",
@@ -418,14 +434,26 @@ def joint_finish(
     lam: float,
     cfg: dict,
 ) -> dict:
-    """Searches over all combinations of boots, items 4-6 to find the optimal joint finish."""
+    """Searches over all combinations of boots, items 4-6 to find the optimal joint finish.
+
+    Every term is an advantage over the sibling options at that slot. A slot filled
+    by a "most common" fallback has no measured U; it gets ``unknown_utility`` so it
+    cannot beat a measured option just by lacking data.
+    """
+    unknown = unknown_utility(p_avg, alpha, lam)
+
+    def u_of(row: dict) -> float:
+        if row.get("fallback") or row.get("U") is None:
+            return unknown
+        return row["U"]
+
     boots = list_boot_candidates(
         items, silver, pair, p0, p_avg, alpha, lam, float(cfg.get("n_min_boots", 800)), 4
     )
     if not boots:
         boots = [
             most_common_extension(actually_built(silver, 3, boot=True), pair)
-            or {"id": "3006", "U": 0.0, "n": 0, "fallback": True, "source": "most_common"}
+            or {"id": "3006", "U": None, "n": 0, "fallback": True, "source": "most_common"}
         ]
 
     i4s = list_late_items(
@@ -443,11 +471,12 @@ def joint_finish(
     if not i4s:
         i4s = [
             most_common_extension(actually_built(silver, 4), core)
-            or {"id": "3157", "U": 0.0, "n": 0, "fallback": True, "source": "most_common"}
+            or {"id": "3157", "U": None, "n": 0, "fallback": True, "source": "most_common"}
         ]
 
     silver5 = actually_built(silver, 5)
     prior5 = actually_built(prior, 5)
+    base5 = depth_baseline(silver5, core, fallback=p_avg)
     best = None
     leftovers: list[dict] = []
 
@@ -468,7 +497,7 @@ def joint_finish(
             if not i5s:
                 i5s = [
                     most_common_extension(silver5, f"{core}_{i4['id']}", {i4["id"]})
-                    or {"id": "3089", "U": 0.0, "n": 0, "fallback": True, "source": "most_common"}
+                    or {"id": "3089", "U": None, "n": 0, "fallback": True, "source": "most_common"}
                 ]
             leftovers.extend(i5s)
             for i5 in i5s:
@@ -490,16 +519,21 @@ def joint_finish(
                 if not i6s:
                     i6s = [
                         most_common_sixth(silver, core, owned)
-                        or {"id": "4645", "U": 0.0, "n": 0, "fallback": True, "source": "most_common"}
+                        or {"id": "4645", "U": None, "n": 0, "fallback": True, "source": "most_common"}
                     ]
                 leftovers.extend(i6s)
                 for i6 in i6s:
                     path45 = f"{core}_{i4['id']}_{i5['id']}"
                     scored45 = score_path(
-                        silver5, path45, p0, p_avg, alpha, cfg["n_min_item5"], lam
+                        silver5, path45, base5, base5, alpha, cfg["n_min_item5"], lam
                     )
-                    u45 = scored45["U"] if scored45 and scored45["U"] is not None else (i4.get("U") or 0.0)
-                    u_joint = 0.50 * u45 + 0.25 * (boot.get("U") or 0.0) + 0.25 * (i6.get("U") or 0.0)
+                    if scored45 and scored45["U"] is not None:
+                        u45 = scored45["U"]
+                    else:
+                        # Exact pair below the floor: fall back to the two slots'
+                        # own scores, so an unmeasured 5th item still costs.
+                        u45 = 0.5 * (u_of(i4) + u_of(i5))
+                    u_joint = 0.50 * u45 + 0.25 * u_of(boot) + 0.25 * u_of(i6)
                     cand = {
                         "boots": boot,
                         "item4": i4,

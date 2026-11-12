@@ -19,17 +19,19 @@ from markov.engine.aggregation import (
     actually_built,
     apply_share_floor,
     champion_sample_n,
+    depth_baseline,
     scale_sample_floors,
 )
+from markov.engine.evidence import choose_core, local_check
 from markov.engine.evolution import (
     get_early_components,
     track_evolution_progress,
 )
 from markov.engine.gem_hunter import gem_search_config, hunt_gem_paths
 from markov.engine.grid import compute_hyper_grid, select_hyperparams
-from markov.engine.math_utils import score
+from markov.engine.math_utils import score, score_path
 from markov.engine.stagewise import joint_finish, live_matchup_branches, rank_paths
-from markov.engine.validation import active_blacklist, load_history
+from markov.engine.validation import active_blacklist, last_selected_core, load_history
 
 
 def build_decision(
@@ -41,13 +43,34 @@ def build_decision(
     item_details = item_details or {}
     html = fetch_champion_page(cfg)
     cfg["patch"] = resolve_live_patch(cfg)
-    print(f"Fetching {cfg['tier'].title()} {cfg['region'].upper()} item sets...")
-    silver = fetch_itemsets(cfg, cfg["tier"], cfg["region"])
+
+    # Likelihood: the chosen rank pooled over every region. One region alone is too
+    # thin to separate builds (a 1pp gap needs ~40k games per build); the region
+    # filter costs sample without changing which builds win.
+    region = str(cfg["region"])
+    pool_region = str(cfg.get("pool_region") or region)
+    print(f"Fetching {cfg['tier'].title()} {pool_region.upper()} item sets (pooled sample)...")
+    try:
+        silver = fetch_itemsets(cfg, cfg["tier"], pool_region)
+    except Exception as exc:
+        if pool_region == region:
+            raise
+        print(f"Pooled sample failed ({exc}); using {region.upper()} only.")
+        pool_region = region
+        silver = fetch_itemsets(cfg, cfg["tier"], region)
+    local = None
+    if pool_region != region:
+        print(f"Fetching {cfg['tier'].title()} {region.upper()} item sets (local check)...")
+        try:
+            local = fetch_itemsets(cfg, cfg["tier"], region)
+        except Exception as exc:
+            print(f"Local sample failed ({exc}); skipping the local check.")
+
     print(f"Fetching {cfg['prior_tier'].title()} {cfg['prior_region'].upper()} prior...")
     try:
         prior = fetch_itemsets(cfg, cfg["prior_tier"], cfg["prior_region"])
     except Exception as exc:
-        print(f"Primary prior failed ({exc}); using Global Emerald.")
+        print(f"Primary prior failed ({exc}); using {cfg['fallback_prior_region']}.")
         prior = fetch_itemsets(cfg, cfg["prior_tier"], cfg["fallback_prior_region"])
 
     print("Fetching champion baseline...")
@@ -60,49 +83,46 @@ def build_decision(
         print(f"Early patch sample n={total_n:.0f}. Scaled n floors:")
         for key, (old, new) in scaled_floors.items():
             print(f"  {key}: {old:g} -> {new:g}")
-    grid = compute_hyper_grid(silver, p0, p_avg, cfg)
-    alpha, lam, hyper = select_hyperparams(history, today, silver, p0, p_avg, cfg, grid)
+
+    # Each depth is scored against its own pooled winrate: winrate rises with build
+    # depth (lost games end early), so one shared baseline would reward depth itself.
+    agg1 = actually_built(silver, 1)
+    agg2 = actually_built(silver, 2)
+    agg3 = actually_built(silver, 3)
+    b1 = depth_baseline(agg1, fallback=p0)
+    b2 = depth_baseline(agg2, fallback=b1)
+    b3 = depth_baseline(agg3, fallback=b2)
+
+    grid = compute_hyper_grid(silver, b3, b3, cfg)
+    alpha, lam, hyper = select_hyperparams(history, today, silver, b3, b3, cfg, grid)
     print(
-        f"Baseline p0={p0:.4f}  p_avg={p_avg:.4f}  "
+        f"Champion WR p0={p0:.4f}  depth baselines "
+        f"1={b1:.4f} 2={b2:.4f} 3={b3:.4f}  "
         f"alpha={alpha:g}  lambda={lam:g}  ({hyper.get('status')})"
     )
     item1_rows = apply_share_floor(
-        rank_paths(actually_built(silver, 1), p0, p_avg, alpha, cfg["n_min_item1"], lam),
+        rank_paths(agg1, b1, b1, alpha, cfg["n_min_item1"], lam),
         total_n,
         float(cfg.get("min_pick_share_item1", 0.03)),
     )
     if not item1_rows:
-        raw = actually_built(silver, 1)
-        if not raw:
+        if not agg1:
             raise RuntimeError("No Item 1 data from Lolalytics.")
-        path, (games, wins) = max(raw.items(), key=lambda row: row[1][0])
-        scored = score(wins, games, p0, p_avg, alpha, 0, lam) or {
-            "wr": wins / games if games else 0.0,
-            "tilde": 0.5,
-            "delta": 0.0,
-            "ci": 0.0,
-            "U": 0.0,
-            "n": games,
-            "reject": False,
-        }
-        scored["U"] = scored.get("U") or 0.0
-        scored["reject"] = False
+        path, (games, wins) = max(agg1.items(), key=lambda row: row[1][0])
+        scored = score(wins, games, b1, b1, alpha, 0, lam)
         item1_rows = [(path, scored)]
         print(f"Item 1 below floor; using most common n={games:.0f}")
-    item1 = item1_rows[0][0]
+    greedy_item1 = item1_rows[0][0]
 
     item2_all = apply_share_floor(
-        rank_paths(actually_built(silver, 2), p0, p_avg, alpha, cfg["n_min_item2"], lam),
+        rank_paths(agg2, b2, b2, alpha, cfg["n_min_item2"], lam),
         total_n,
         float(cfg.get("min_pick_share_pair", 0.015)),
     )
-    item2_rows = [row for row in item2_all if row[0].startswith(item1 + "_")]
-    if not item2_rows:
-        raise RuntimeError("No reliable Item 2 candidates.")
-    pair = item2_rows[0][0]
+    greedy_pairs = [row for row in item2_all if row[0].startswith(greedy_item1 + "_")]
 
     core_all = apply_share_floor(
-        rank_paths(actually_built(silver, 3), p0, p_avg, alpha, cfg["n_min_core"], lam),
+        rank_paths(agg3, b3, b3, alpha, cfg["n_min_core"], lam),
         total_n,
         float(cfg.get("min_pick_share_core", 0.01)),
     )
@@ -110,54 +130,50 @@ def build_decision(
     if banned:
         print("Blacklisted cores: " + ", ".join(path_name(items, c) for c in sorted(banned)))
     core_pool = [row for row in core_all if row[0] not in banned] or core_all
-    greedy = [row for row in core_pool if row[0].startswith(pair + "_")]
-    if not greedy and not core_pool:
+    if not core_pool:
         raise RuntimeError("No reliable core candidates.")
+    greedy = (
+        [row for row in core_pool if row[0].startswith(greedy_pairs[0][0] + "_")]
+        if greedy_pairs
+        else []
+    )
     greedy_core = (greedy or core_pool)[0][0]
 
-    k = int(cfg.get("core_search_k", 3))
-    candidates: list[tuple[str, dict]] = []
-    seen: set[str] = set()
-    for row in (greedy + core_pool):
-        if row[0] in seen:
-            continue
-        candidates.append(row)
-        seen.add(row[0])
-        if len(candidates) >= k:
-            break
-    if not candidates:
-        raise RuntimeError("No reliable core candidates.")
-
-    print(f"Joint search over top {len(candidates)} cores x boots x Item4/5/6...")
-    best_bundle = None
-    for path, scored in candidates:
-        pair_c = "_".join(path.split("_")[:2])
-        finished = joint_finish(
-            items, silver, prior, path, pair_c, p0, p_avg, alpha, lam, cfg
-        )
-        u_total = 0.55 * (scored["U"] or 0.0) + 0.45 * finished["u_joint"]
+    # The core is chosen on core-level evidence alone. Late-item scores come from
+    # smaller, longer-game samples and must not overrule it. Cores the data cannot
+    # separate from the top one are reported as tied, and a tied previous default
+    # is kept so the build does not flip on noise.
+    confidence = float(cfg.get("tie_confidence", 0.90))
+    previous_core = last_selected_core(history, cfg.get("tier"), cfg.get("champion"))
+    if previous_core in banned:
+        previous_core = None
+    selected_core, core_score, tier_rows, core_reason = choose_core(
+        core_pool, previous_core, confidence
+    )
+    tied = [row for row in tier_rows if row["tied"]]
+    print(f"Core evidence (advantage vs depth-3 mean {b3*100:.2f}%):")
+    for row in tier_rows[:6]:
+        mark = "*" if row["path"] == selected_core else " "
+        status = "tied" if row["tied"] else f"top better p={row['p_top_better']:.2f}"
         print(
-            f"  {path_name(items, path)}  U_core={scored['U']*100:+.2f}  "
-            f"U_joint={finished['u_joint']*100:+.2f}  U_total={u_total*100:+.2f}"
+            f" {mark} {path_name(items, row['path'])}  wr={row['wr']*100:.2f}%  "
+            f"adv={row['advantage']*100:+.2f}  U={row['U']*100:+.2f}  "
+            f"n={row['n']:.0f}  [{status}]"
         )
-        bundle = {
-            "core": path,
-            "score": scored,
-            "pair": pair_c,
-            "finished": finished,
-            "u_total": u_total,
-        }
-        if best_bundle is None or u_total > best_bundle["u_total"]:
-            best_bundle = bundle
+    print(f"Core choice: {core_reason}  ({len(tied)} core(s) statistically tied)")
 
-    assert best_bundle is not None
-    selected_core = best_bundle["core"]
-    core_score = best_bundle["score"]
-    pair = best_bundle["pair"]
-    finished = best_bundle["finished"]
+    pair = "_".join(selected_core.split("_")[:2])
     item1 = selected_core.split("_")[0]
-    item1_match = next((row for row in item1_rows if row[0] == item1), item1_rows[0])
-    item2_match = next((row for row in item2_all if row[0] == pair), item2_rows[0])
+    finished = joint_finish(items, silver, prior, selected_core, pair, b3, b3, alpha, lam, cfg)
+    item1_score = score_path(agg1, item1, b1, b1, alpha, 0, lam) or item1_rows[0][1]
+    item2_score = score_path(agg2, pair, b2, b2, alpha, 0, lam) or {}
+    check = local_check(local, selected_core, core_score)
+    if check and check.get("n"):
+        print(
+            f"Local check {cfg['tier'].title()} {region.upper()}: "
+            f"wr={check['wr']*100:.2f}%  adv={check['advantage']*100:+.2f} "
+            f"+/-{check['ci95']*100:.2f}  n={check['n']:.0f}  ({check['status']})"
+        )
 
     boots = finished["boots"]["id"]
     item4 = finished["item4"]["id"]
@@ -172,7 +188,7 @@ def build_decision(
     )
 
     start, start_score = choose_start_items(
-        html, p0, p_avg, alpha, lam, cfg.get("n_min_start", 2000)
+        html, p0, p0, alpha, lam, cfg.get("n_min_start", 2000)
     )
     if start_score:
         print(
@@ -183,7 +199,7 @@ def build_decision(
     else:
         print("Start: no set met n floor; fallback Doran's Blade + Potion")
 
-    skills = parse_skill_order(html, p0, p_avg, alpha, lam, cfg.get("n_min_start", 2000))
+    skills = parse_skill_order(html, p0, p0, alpha, lam, cfg.get("n_min_start", 2000))
     runes = parse_runes(html)
 
     core_ids = selected_core.split("_")
@@ -269,28 +285,36 @@ def build_decision(
         "context": {
             "tier": cfg["tier"],
             "region": cfg["region"],
+            "pool_region": pool_region,
             "patch": cfg["patch"],
             "p0": p0,
             "p_avg": p_avg,
+            "baselines": {"item1": b1, "pair": b2, "core": b3},
+            "tie_confidence": confidence,
+            "core_choice": core_reason,
             "alpha": alpha,
             "lambda": lam,
             "hyper": hyper,
             "sample_n": total_n,
             "blacklisted": sorted(banned),
         },
-        "item1": {"id": item1, "name": item_name(items, item1), **item1_match[1]},
+        "item1": {"id": item1, "name": item_name(items, item1), **item1_score},
         "item2": {
             "id": pair.split("_")[1],
             "path": pair,
             "name": path_name(items, pair),
-            **item2_match[1],
+            **item2_score,
         },
         "core": {
             "path": selected_core,
             "name": path_name(items, selected_core),
             "greedy": path_name(items, greedy_core),
-            **{k: core_score[k] for k in ("wr", "tilde", "delta", "U", "n")},
+            **{k: core_score[k] for k in ("wr", "tilde", "delta", "base", "U", "n")},
         },
+        "core_tier": [
+            {**row, "name": path_name(items, row["path"])} for row in tier_rows[:8]
+        ],
+        "local_check": check,
         "boots": {"id": boots, "name": item_name(items, boots)},
         "item4": {"id": item4, "name": item_name(items, item4)},
         "item5": {"id": item5, "name": item_name(items, item5)},
@@ -335,7 +359,6 @@ def build_decision(
         "joint": {
             "u_joint": finished["u_joint"],
             "u45": finished["u45"],
-            "u_total": best_bundle["u_total"],
         },
         "evolution": evolution_data,
         "grid": grid,
@@ -348,8 +371,8 @@ def build_decision(
         silver,
         prior,
         selected_core,
-        p0,
-        p_avg,
+        b3,
+        b3,
         alpha,
         lam,
         start,

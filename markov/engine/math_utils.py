@@ -1,4 +1,10 @@
-"""Empirical Bayes statistical formulas and path scoring."""
+"""Empirical Bayes statistical formulas and path scoring.
+
+Every score is an *advantage over a baseline*. Callers pass the pooled winrate of
+the competing paths at the same decision point (see ``depth_baseline``) as both
+``p0`` (shrinkage target) and ``p_avg`` (reference), so U reads as "percentage
+points better than the alternatives, after shrinkage and a risk penalty".
+"""
 
 from __future__ import annotations
 
@@ -19,6 +25,41 @@ def ci95(p: float, n: float) -> float:
     Formula: 1.96 * sqrt(p * (1 - p) / n)
     """
     return 1.96 * math.sqrt(max(p * (1.0 - p), 1e-9) / max(n, 1.0))
+
+
+def std_error(p: float, n: float) -> float:
+    """Standard error of a proportion."""
+    return math.sqrt(max(p * (1.0 - p), 1e-9) / max(n, 1.0))
+
+
+def normal_cdf(z: float) -> float:
+    """Standard normal cumulative distribution function."""
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def prob_better(mean_a: float, sd_a: float, mean_b: float, sd_b: float) -> float:
+    """Probability that A's true value exceeds B's, under a normal approximation."""
+    spread = math.sqrt(sd_a * sd_a + sd_b * sd_b)
+    if spread <= 0:
+        return 1.0 if mean_a > mean_b else 0.5 if mean_a == mean_b else 0.0
+    return normal_cdf((mean_a - mean_b) / spread)
+
+
+def prob_above(wins: float, games: float, base: float) -> float:
+    """Probability that a path's true winrate is above ``base`` (raw, unshrunk z-test)."""
+    if games <= 0:
+        return 0.5
+    wr = wins / games
+    return normal_cdf((wr - base) / std_error(wr, games))
+
+
+def unknown_utility(base: float, alpha: float, lam: float = 0.55) -> float:
+    """U of a choice with no usable sample: zero advantage, maximum uncertainty.
+
+    This is the same formula as ``score`` at n = 0. An unmeasured fallback must
+    never outrank a measured option merely because it has no data.
+    """
+    return -lam * ci95(base, alpha)
 
 
 def score(
@@ -45,6 +86,8 @@ def score(
         "tilde": tilde,
         "delta": delta,
         "ci": risk,
+        "sd": std_error(tilde, games + alpha),
+        "base": p_avg,
         "U": None if games < n_min else delta - lam * risk,
         "n": games,
         "reject": games < n_min,
@@ -59,6 +102,7 @@ def compact_score(s: dict | None) -> dict | None:
         "wr": s.get("wr"),
         "tilde": s.get("tilde"),
         "delta": s.get("delta"),
+        "base": s.get("base"),
         "U": s.get("U"),
         "n": s.get("n"),
         "reject": s.get("reject", False),
@@ -94,20 +138,35 @@ def hierarchical_tilde(
     prior: tuple[float, float] | None,
     p0: float,
     alpha: float,
+    prior_base: float | None = None,
 ) -> float | None:
-    """Computes hierarchical shrinkage estimate combining rank data with a broader prior."""
+    """Shrinks rank data toward what a thicker prior sample says about the same path.
+
+    ``p0`` is the rank baseline for this decision point. When ``prior_base`` (the
+    prior sample's own baseline) is given, only the prior's *advantage* over its
+    baseline is transferred. Higher ranks win more with every build, so copying
+    their raw winrate would inflate whichever path has the least rank data.
+    """
     if silver is None and prior is None:
         return None
-    if silver is None:
+
+    def prior_center() -> float | None:
+        if prior is None or prior[0] <= 0:
+            return None
         games_p, wins_p = prior
-        return wins_p / games_p if games_p else None
+        if prior_base is None:
+            return wins_p / games_p
+        return p0 + (shrink(wins_p, games_p, prior_base, alpha) - prior_base)
+
+    center = prior_center()
+    if silver is None:
+        return center
     games_s, wins_s = silver
-    if prior is None or prior[0] <= 0:
+    if center is None:
         return shrink(wins_s, games_s, p0, alpha)
-    p_prior = prior[1] / prior[0]
     local_alpha = 400.0 if games_s >= 800 else 800.0 if games_s >= 200 else 1200.0
     local_alpha = max(local_alpha, alpha)
-    return (wins_s + local_alpha * p_prior) / (games_s + local_alpha)
+    return (wins_s + local_alpha * center) / (games_s + local_alpha)
 
 
 def late_utility(tilde: float, games: float, p_avg: float, alpha: float, lam: float = 0.55) -> float:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,14 @@ def read_cache(filename: str) -> Any | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def cache_is_fresh(filename: str, max_age_days: float = 7.0) -> bool:
+    """True when the cache file exists and was written within ``max_age_days``."""
+    path = OUTPUT_DIR / filename
+    if not path.exists():
+        return False
+    return (time.time() - path.stat().st_mtime) <= max_age_days * 86400.0
 
 
 def write_cache(filename: str, data: Any) -> None:

@@ -16,6 +16,7 @@ from markov.cli import (
     LOLALYTICS_TIERS,
     pick_champion_menu,
     pick_tier_menu,
+    print_backtest,
     print_summary,
     prior_for_tier,
 )
@@ -87,9 +88,12 @@ from markov.engine import (
     compact_path_decision,
     compact_score,
     compare_metric,
+    choose_core,
     compute_hyper_grid,
     consensus_hyperparams,
+    core_contenders,
     core_identity,
+    depth_baseline,
     determine_damage_profile,
     fetch_gem_prior,
     gem_search_config,
@@ -101,6 +105,7 @@ from markov.engine import (
     hunt_gem_paths,
     items_for_tags,
     joint_finish,
+    last_selected_core,
     late_utility,
     list_boot_candidates,
     list_late_items,
@@ -108,6 +113,7 @@ from markov.engine import (
     live_matchup_branches,
     load_blacklist,
     load_history,
+    local_check,
     lookup,
     max_set_depth,
     most_common_extension,
@@ -115,9 +121,12 @@ from markov.engine import (
     pick_late_item,
     pick_sixth_legendary,
     previous_calendar_entry,
+    previous_patches,
+    prob_better,
     rank_gem_cores,
     rank_paths,
     rescore_selection,
+    run_backtest,
     save_blacklist,
     scale_sample_floors,
     score,
@@ -127,10 +136,12 @@ from markov.engine import (
     short_champ_name,
     shrink,
     track_evolution_progress,
+    unknown_utility,
     update_blacklist,
     validate_against_previous,
     verdict_from_delta,
 )
+from markov.engine.validation import SCORE_VERSION
 
 
 def parse_args() -> argparse.Namespace:
@@ -159,7 +170,37 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Interactive up/down menu; writes the chosen tier for RUN.bat.",
     )
+    parser.add_argument(
+        "--backtest",
+        nargs="?",
+        type=int,
+        const=4,
+        default=None,
+        metavar="PATCHES",
+        help=(
+            "Out-of-sample check instead of a build: pick the core on each of the "
+            "last PATCHES patches (default 4) and score it on the next one against "
+            "the most-played core. Installs nothing."
+        ),
+    )
     return parser.parse_args()
+
+
+def backtest_main(cfg: dict, count: int) -> int:
+    """Runs the patch-to-patch backtest, prints it, and writes output/backtest.json."""
+    try:
+        items = load_items()
+        cfg["patch"] = resolve_live_patch(cfg)
+        patches = list(reversed(previous_patches(cfg["patch"], max(count, 1)))) + [cfg["patch"]]
+        print(f"Backtest on patches {' -> '.join(patches)}")
+        result = run_backtest(cfg, fetch_itemsets, patches)
+        OUTPUT_DIR.mkdir(exist_ok=True)
+        write_json(OUTPUT_DIR / "backtest.json", result)
+        print_backtest(cfg, result, items)
+        return 0
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 def main() -> int:
@@ -193,6 +234,9 @@ def main() -> int:
 
     cfg["prior_tier"], cfg["fallback_prior_region"] = prior_for_tier(cfg["tier"])
     print(f"Prior for late items: {cfg['prior_tier']} / {cfg['fallback_prior_region']}")
+
+    if args.backtest is not None:
+        return backtest_main(cfg, args.backtest)
 
     try:
         items = load_items()
@@ -247,6 +291,7 @@ def main() -> int:
 
         snapshot = {
             "date": today,
+            "score_version": SCORE_VERSION,
             "champion": cfg["champion"],
             "generated_at": decision["generated_at"],
             "patch": cfg["patch"],

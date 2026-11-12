@@ -37,6 +37,29 @@ def actually_built(itemsets: dict, t: int, boot: bool = False) -> dict[str, tupl
     return {k: (v[0], v[1]) for k, v in agg.items()}
 
 
+def depth_baseline(
+    agg: dict[str, tuple[float, float]],
+    prefix: str | None = None,
+    fallback: float | None = None,
+) -> float | None:
+    """Pooled winrate of every path in an aggregate (optionally only extensions of a prefix).
+
+    Winrate climbs with build depth because lost games end before late items are
+    finished. A path must therefore be compared with the other paths at the same
+    decision point, never with the champion's overall winrate.
+    """
+    games = 0.0
+    wins = 0.0
+    for path, (g, w) in agg.items():
+        if prefix and not path.startswith(prefix + "_"):
+            continue
+        games += g
+        wins += w
+    if games <= 0:
+        return fallback
+    return wins / games
+
+
 def champion_sample_n(itemsets: dict) -> float:
     """Returns total sample size for the champion at item-1 depth."""
     return sum(games for games, _wins in actually_built(itemsets, 1).values())

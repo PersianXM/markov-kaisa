@@ -8,7 +8,7 @@ import urllib.request
 from typing import Any
 
 from markov.config import DDRAGON_TIMEOUT, LOL_TIMEOUT, UA
-from markov.data.cache import read_cache, write_cache
+from markov.data.cache import cache_is_fresh, read_cache, write_cache
 
 _ITEMS_CACHE: dict[int, str] | None = None
 _ITEM_DETAILS_CACHE: dict[str, dict] | None = None
@@ -62,8 +62,10 @@ def load_item_details() -> dict[str, dict]:
     if _ITEM_DETAILS_CACHE is not None:
         return _ITEM_DETAILS_CACHE
 
+    # New items ship with patches, so a cache older than a week is refetched; the
+    # stale copy is only a fallback when Data Dragon cannot be reached.
     cached = read_cache("cache_item_details.json")
-    if cached and isinstance(cached, dict):
+    if cached and isinstance(cached, dict) and cache_is_fresh("cache_item_details.json"):
         _ITEM_DETAILS_CACHE = cached
         return _ITEM_DETAILS_CACHE
 
@@ -95,6 +97,9 @@ def load_item_details() -> dict[str, dict]:
                 continue
     except Exception:
         pass
+    if cached and isinstance(cached, dict):
+        _ITEM_DETAILS_CACHE = cached
+        return _ITEM_DETAILS_CACHE
     return {}
 
 
@@ -105,7 +110,7 @@ def load_items() -> dict[int, str]:
         return _ITEMS_CACHE
 
     cached = read_cache("cache_items.json")
-    if cached and isinstance(cached, dict):
+    if cached and isinstance(cached, dict) and cache_is_fresh("cache_items.json"):
         _ITEMS_CACHE = {int(k): str(v) for k, v in cached.items()}
         return _ITEMS_CACHE
 
@@ -115,6 +120,9 @@ def load_items() -> dict[int, str]:
         write_cache("cache_items.json", _ITEMS_CACHE)
         return _ITEMS_CACHE
 
+    if cached and isinstance(cached, dict):
+        _ITEMS_CACHE = {int(k): str(v) for k, v in cached.items()}
+        return _ITEMS_CACHE
     return {}
 
 

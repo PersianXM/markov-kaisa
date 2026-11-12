@@ -5,6 +5,46 @@ from __future__ import annotations
 from pathlib import Path
 
 from markov.client.installer import league_client_running
+from markov.data.ddragon import path_name
+
+
+def print_backtest(cfg: dict, result: dict, items: dict[int, str]) -> None:
+    """Prints the patch-to-patch backtest: model core vs most-played core, out of sample."""
+    print()
+    print("=" * 64)
+    print(f"  Backtest  {cfg.get('champion_name', cfg.get('champion'))}")
+    print(f"  {str(result['tier']).title()} / {str(result['region']).upper()}")
+    print("=" * 64)
+    if not result["pairs"]:
+        print("No consecutive patches with usable data.")
+        return
+    for row in result["pairs"]:
+        m, pop = row["model"], row["popular"]
+        print(f"\nPicked on {row['train']}, scored on {row['test']}")
+        print(
+            f"  model   {path_name(items, row['model_core'])}\n"
+            f"          adv={m['advantage']*100:+.2f} +/-{1.96*m['se']*100:.2f}  n={m['n']:.0f}"
+        )
+        if row["same_pick"]:
+            print("  popular (same core: this pair says nothing about the model)")
+        else:
+            print(
+                f"  popular {path_name(items, row['popular_core'])}\n"
+                f"          adv={pop['advantage']*100:+.2f} +/-{1.96*pop['se']*100:.2f}  n={pop['n']:.0f}"
+            )
+            print(f"  edge    {row['edge']*100:+.2f} +/-{1.96*row['edge_se']*100:.2f}")
+    summary = result["summary"]
+    print()
+    if summary["edge"] is None:
+        print("Model and most-played core were the same on every pair: no edge to measure.")
+    else:
+        print(
+            f"Pooled edge over the most-played core: {summary['edge']*100:+.2f} "
+            f"+/-{1.96*summary['edge_se']*100:.2f} winrate points "
+            f"({summary['informative_pairs']} of {summary['pairs']} pairs differ)  "
+            f"P(model better)={summary['p_model_better']:.2f}"
+        )
+    print(result["note"])
 
 
 def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> None:
@@ -12,8 +52,14 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
     print()
     print("=" * 64)
     print(f"  {cfg['build_title']}")
-    print(f"  {cfg['tier'].title()} / {cfg['region'].upper()} / Patch {cfg['patch']}")
     ctx = decision.get("context") or {}
+    pool = str(ctx.get("pool_region") or cfg["region"])
+    sample = (
+        f"{pool.upper()} pooled, {cfg['region'].upper()} as check"
+        if pool != cfg["region"]
+        else cfg["region"].upper()
+    )
+    print(f"  {cfg['tier'].title()} / {sample} / Patch {cfg['patch']}")
     if ctx.get("alpha") is not None:
         print(f"  alpha={ctx['alpha']:g}  lambda={ctx.get('lambda')}  {ctx.get('hyper', {}).get('status', '')}")
     print("=" * 64)
@@ -28,11 +74,41 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
     # Core items
     print(f"Item 1 : {decision['item1']['name']}")
     print(f"Boots  : {decision['boots']['name']}")
-    print(f"Core   : {decision['core']['name']}")
+    core = decision["core"]
+    print(f"Core   : {core['name']}")
+    base = core.get("base")
+    base_txt = "" if base is None else f" vs {base*100:.2f}% for all 3-item builds"
     print(
-        f"         tilde={decision['core']['tilde']*100:.2f}%  "
-        f"U={decision['core']['U']*100:+.2f}  n={decision['core']['n']:.0f}"
+        f"         wr={core['wr']*100:.2f}%{base_txt}  "
+        f"adv={core['delta']*100:+.2f}  U={core['U']*100:+.2f}  n={core['n']:.0f}"
     )
+
+    # Evidence tier: which cores the data can and cannot separate
+    tier = decision.get("core_tier") or []
+    if tier:
+        conf = float(ctx.get("tie_confidence") or 0.90)
+        print(f"\nCore evidence (tied = cannot be told apart at {conf*100:.0f}%)")
+        for row in tier[:6]:
+            mark = "*" if row["path"] == core["path"] else " "
+            status = "tied" if row["tied"] else f"top better p={row['p_top_better']:.2f}"
+            print(
+                f" {mark} {row['name']}\n"
+                f"     wr={row['wr']*100:.2f}%  adv={row['advantage']*100:+.2f}  "
+                f"n={row['n']:.0f}  [{status}]"
+            )
+        reasons = {
+            "top_u": "highest U",
+            "kept_previous_tied": "previous default kept: still tied with the top core",
+            "switched_clear_evidence": "switched: the previous default is clearly behind",
+        }
+        print(f"  Default: {reasons.get(ctx.get('core_choice'), ctx.get('core_choice'))}")
+    check = decision.get("local_check") or {}
+    if check.get("n"):
+        print(
+            f"  {cfg['tier'].title()} {cfg['region'].upper()} alone: "
+            f"wr={check['wr']*100:.2f}%  adv={check['advantage']*100:+.2f} "
+            f"+/-{check['ci95']*100:.2f}  n={check['n']:.0f}  ({check['status']})"
+        )
 
     # Buy order with gold
     total_gold = decision.get("total_gold")
@@ -126,6 +202,11 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
                 f"U={tu}  G={gg_txt}  share={share_txt}  "
                 f"n={(gem.get('core') or {}).get('n')}"
             )
+            if g.get("conf_rank") is not None:
+                print(
+                    f"    beats baseline: your rank p={g['conf_rank']:.2f}, "
+                    f"higher ranks p={g['conf_prior']:.2f} (n={g.get('n_prior'):.0f})"
+                )
             print(
                 "    buy: "
                 + " -> ".join(row["name"] for row in gem.get("buy_order") or [])
@@ -139,4 +220,4 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
         print("Otherwise the client may overwrite ItemSets.json on exit.")
     else:
         print(f"\nOpen League and select {champ_name}. The sets appear under Item Sets.")
-        print(f"{cfg['build_title']} is the U path. Gem Hunter sets are named by core winrate.")
+        print(f"{cfg['build_title']} is the U path. Gem Hunter sets are named by the core's winrate in your rank.")

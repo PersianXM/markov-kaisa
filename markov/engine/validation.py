@@ -6,8 +6,13 @@ import json
 from datetime import date, timedelta
 
 from markov.config import BLACKLIST_PATH, HISTORY_DIR, HISTORY_PATH
-from markov.engine.aggregation import actually_built
+from markov.engine.aggregation import actually_built, depth_baseline
 from markov.engine.math_utils import compact_score, score_path
+
+# Bumped whenever the meaning of U changes, so snapshots scored under an older
+# definition are never compared with today's numbers.
+# 2: U is the advantage over the pooled winrate of the same build depth.
+SCORE_VERSION = 2
 
 
 def load_history() -> list[dict]:
@@ -39,6 +44,23 @@ def previous_calendar_entry(
         and (champion is None or row.get("champion", "kaisa") == champion)
     ]
     return prior[-1] if prior else None
+
+
+def last_selected_core(
+    history: list[dict],
+    tier: str | None = None,
+    champion: str | None = None,
+) -> str | None:
+    """Returns the core chosen by the most recent run for this tier and champion."""
+    for row in reversed(history):
+        if tier is not None and row.get("tier") != tier:
+            continue
+        if champion is not None and row.get("champion", "kaisa") != champion:
+            continue
+        core = (row.get("selection") or {}).get("core")
+        if core:
+            return core
+    return None
 
 
 def verdict_from_delta(delta_u: float | None) -> str:
@@ -89,27 +111,25 @@ def rescore_selection(
     cfg: dict,
     lam: float = 0.55,
 ) -> dict:
-    """Rescores a previous day's selected paths against current data."""
-    item1 = selection.get("item1")
-    pair = selection.get("pair")
-    core = selection.get("core")
-    return {
-        "item1": score_path(
-            actually_built(silver, 1), item1, p0, p_avg, alpha, cfg["n_min_item1"], lam
-        )
-        if item1
-        else None,
-        "pair": score_path(
-            actually_built(silver, 2), pair, p0, p_avg, alpha, cfg["n_min_item2"], lam
-        )
-        if pair
-        else None,
-        "core": score_path(
-            actually_built(silver, 3), core, p0, p_avg, alpha, cfg["n_min_core"], lam
-        )
-        if core
-        else None,
-    }
+    """Rescores a previous day's selected paths against current data.
+
+    Each path is scored against the pooled winrate of its own depth (``p0`` and
+    ``p_avg`` are only fallbacks for an empty sample), matching the pipeline.
+    """
+    out: dict = {}
+    for label, depth, floor_key in (
+        ("item1", 1, "n_min_item1"),
+        ("pair", 2, "n_min_item2"),
+        ("core", 3, "n_min_core"),
+    ):
+        path = selection.get(label)
+        if not path:
+            out[label] = None
+            continue
+        agg = actually_built(silver, depth)
+        base = depth_baseline(agg, fallback=p_avg)
+        out[label] = score_path(agg, path, base, base, alpha, cfg[floor_key], lam)
+    return out
 
 
 def validate_against_previous(
@@ -127,6 +147,15 @@ def validate_against_previous(
         return {
             "status": "waiting",
             "message": "No previous calendar-day snapshot. Tomorrow this run will be validated.",
+        }
+
+    if previous.get("score_version") != SCORE_VERSION:
+        return {
+            "status": "waiting",
+            "message": (
+                "Previous snapshot used an older scoring definition. "
+                "The next run will be validated against this one."
+            ),
         }
 
     prev_sel = previous.get("selection") or {}
@@ -204,6 +233,7 @@ def update_blacklist(
         row
         for row in history
         if row.get("tier") == tier
+        and row.get("champion", "kaisa") == cfg.get("champion", "kaisa")
         and row.get("date")
         and (row.get("validation") or {}).get("status") == "compared"
     ]

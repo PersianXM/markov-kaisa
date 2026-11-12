@@ -7,9 +7,14 @@ import uuid
 from typing import Any
 
 from markov.data.ddragon import item_name, path_name
-from markov.engine.aggregation import actually_built
+from markov.engine.aggregation import actually_built, depth_baseline
 from markov.engine.evolution import track_evolution_progress
-from markov.engine.math_utils import hierarchical_tilde, late_utility, lookup
+from markov.engine.math_utils import (
+    hierarchical_tilde,
+    late_utility,
+    lookup,
+    prob_above,
+)
 from markov.engine.stagewise import (
     joint_finish,
     live_matchup_branches,
@@ -104,6 +109,11 @@ def compact_path_decision(
             "G": gem_score,
             "share": share,
             "lambda": lam,
+            "n_rank": scored.get("n_rank"),
+            "n_prior": scored.get("n_prior"),
+            "wr_prior": scored.get("wr_prior"),
+            "conf_rank": scored.get("conf_rank"),
+            "conf_prior": scored.get("conf_prior"),
         },
         "item1": {"id": buy_ids[0], "name": item_name(items, buy_ids[0])},
         "core": {
@@ -112,6 +122,7 @@ def compact_path_decision(
             "wr": scored.get("wr"),
             "tilde": scored.get("tilde"),
             "delta": scored.get("delta"),
+            "base": scored.get("base"),
             "U": scored.get("U"),
             "n": scored.get("n"),
         },
@@ -192,36 +203,49 @@ def score_gem_path(
     silver3: dict,
     prior3: dict,
     path: str,
-    p0: float,
-    p_avg: float,
+    base_rank: float,
+    base_prior: float,
     alpha: float,
     lam: float,
     n_min: float,
+    min_confidence: float = 0.95,
 ) -> dict | None:
-    """Scores a core path for Gem Hunter using hierarchical shrinkage from a thicker prior."""
+    """Scores a core for Gem Hunter. A gem must replicate in the player's own rank.
+
+    The path has to beat the depth-3 baseline in *both* the rank sample and the
+    independent higher-rank sample, each with probability >= ``min_confidence``.
+    Hundreds of rare cores are scanned, so a core that only looks good in one
+    sample is most likely noise, and a core that only wins in higher ranks says
+    nothing about this rank. Reported winrate and n are the rank's own.
+    """
     silver_row = lookup(silver3, path)
     prior_row = lookup(prior3, path)
-    n_s = silver_row[0] if silver_row else 0.0
-    n_p = prior_row[0] if prior_row else 0.0
-    if n_p < n_min and n_s < n_min:
+    if not silver_row or not prior_row:
         return None
-    tilde = hierarchical_tilde(silver_row, prior_row, p0, alpha)
+    n_s, w_s = silver_row
+    n_p, w_p = prior_row
+    if n_s < n_min or n_p < n_min:
+        return None
+    conf_rank = prob_above(w_s, n_s, base_rank)
+    conf_prior = prob_above(w_p, n_p, base_prior)
+    if conf_rank < min_confidence or conf_prior < min_confidence:
+        return None
+    tilde = hierarchical_tilde(silver_row, prior_row, base_rank, alpha, base_prior)
     if tilde is None:
         return None
-    if n_p >= n_min and prior_row:
-        games, wins = prior_row
-    else:
-        games, wins = silver_row if silver_row else (n_p, 0.0)
-    wr = wins / games if games else 0.0
-    utility = late_utility(tilde, games, p_avg, alpha, lam)
     return {
-        "wr": wr,
+        "wr": w_s / n_s,
         "tilde": tilde,
-        "delta": tilde - p_avg,
-        "U": utility,
-        "n": games,
+        "delta": tilde - base_rank,
+        "base": base_rank,
+        "U": late_utility(tilde, n_s, base_rank, alpha, lam),
+        "n": n_s,
         "n_rank": n_s,
         "n_prior": n_p,
+        "wr_prior": w_p / n_p,
+        "base_prior": base_prior,
+        "conf_rank": conf_rank,
+        "conf_prior": conf_prior,
         "reject": False,
     }
 
@@ -238,27 +262,36 @@ def rank_gem_cores(
     exclude: set[frozenset[str]],
     default_item1: str,
 ) -> list[tuple[str, dict, float, float]]:
-    """Ranks all candidate gem cores by G = U + rarity bonus, excluding the default core."""
+    """Ranks replicated underpicked cores by G = U + rarity bonus, excluding the default core.
+
+    Pick share is measured in the player's own rank. Fewer than ``gem_count`` cores
+    (or none) are returned when not enough of them replicate; slots are never
+    padded with unproven paths.
+    """
     n_min = float(cfg["n_min_core"])
     min_share = float(cfg.get("gem_min_pick_share", 0.0004))
     max_share = float(cfg.get("gem_max_pick_share", 0.12))
     rarity = float(cfg.get("gem_rarity_bonus", 0.005))
+    min_conf = float(cfg.get("gem_min_confidence", 0.95))
     silver3 = actually_built(silver, 3)
     prior3 = actually_built(gem_prior, 3)
+    base_rank = depth_baseline(silver3, fallback=p_avg)
+    base_prior = depth_baseline(prior3, fallback=p_avg)
+    total_rank = sum(games for games, _wins in silver3.values())
     scored: list[tuple[str, dict, float, float]] = []
-    for path in set(silver3) | set(prior3):
+    for path in silver3:
         ident = core_identity(path)
         if ident in exclude:
             continue
-        s = score_gem_path(silver3, prior3, path, p0, p_avg, alpha, lam, n_min)
+        s = score_gem_path(
+            silver3, prior3, path, base_rank, base_prior, alpha, lam, n_min, min_conf
+        )
         if not s or s["U"] is None:
             continue
-        share = (s["n"] / total_prior) if total_prior else 0.0
-        if share < min_share:
+        share = (s["n"] / total_rank) if total_rank else 0.0
+        if share < min_share or share > max_share:
             continue
         rarity_term = rarity * math.log(max(max_share, min_share) / max(share, min_share))
-        if share > max_share:
-            rarity_term = min(rarity_term, 0.0)
         gem_score = (s["U"] or 0.0) + rarity_term
         scored.append((path, s, share, gem_score))
     scored.sort(key=lambda row: row[3], reverse=True)
@@ -268,38 +301,29 @@ def rank_gem_cores(
     want = int(cfg.get("gem_count", 2))
 
     def take(
-        require_positive: bool,
         add: int,
         item1_in: set[str] | None = None,
         item1_not: set[str] | None = None,
     ) -> None:
         added = 0
         for path, s, share, gem_score in scored:
-            if share > max_share:
-                continue
-            if require_positive and (s.get("U") or 0.0) < 0:
-                continue
+            if len(picked) >= want or added >= add:
+                return
             item1 = path.split("_")[0]
             if item1_in is not None and item1 not in item1_in:
                 continue
             if item1_not is not None and item1 in item1_not:
                 continue
             ident = core_identity(path)
-            if ident in seen or ident in exclude:
+            if ident in seen:
                 continue
             seen.add(ident)
             picked.append((path, s, share, gem_score))
             added += 1
-            if len(picked) >= want or added >= add:
-                return
 
-    take(True, 1, item1_in={default_item1})
-    if len(picked) < want:
-        take(True, 1, item1_not={default_item1})
-    if len(picked) < want:
-        take(True, want)
-    if len(picked) < want:
-        take(False, want)
+    take(1, item1_in={default_item1})
+    take(1, item1_not={default_item1})
+    take(want)
     return picked
 
 
@@ -330,9 +354,10 @@ def hunt_gem_paths(
     prior3 = actually_built(gem_sets, 3)
     total_prior = sum(games for games, _wins in prior3.values())
     print(
-        f"Gem hunter: prior={gem_tier}/{gem_region}  n={total_prior:.0f}  "
+        f"Gem hunter: replication sample={gem_tier}/{gem_region}  n={total_prior:.0f}  "
         f"n_min_core={cfg['n_min_core']:g}  alpha={alpha_gem:g}  "
-        f"lambda={lam_gem:.3f}"
+        f"lambda={lam_gem:.3f}  "
+        f"min_confidence={float(cfg.get('gem_min_confidence', 0.95)):.2f}"
     )
     ranked = rank_gem_cores(
         silver,
@@ -348,27 +373,23 @@ def hunt_gem_paths(
     )
     gems: list[dict] = []
     used_titles: set[str] = set()
-    n_min = float(cfg["n_min_core"])
-    silver3 = actually_built(silver, 3)
     champ_slug = cfg.get("champion", "kaisa")
 
     for slot, (path, scored, share, gem_score) in enumerate(ranked, 1):
         pair = "_".join(path.split("_")[:2])
         print(
             f"  gem {slot}: {path_name(items, path)}  "
-            f"U={scored['U']*100:+.2f}  wr={scored['wr']*100:.1f}%  "
-            f"share={share*100:.2f}%  G={gem_score*100:+.2f}  "
-            f"n_prior={scored.get('n_prior', 0):.0f}  "
-            f"n_rank={scored.get('n_rank', 0):.0f}"
+            f"U={scored['U']*100:+.2f}  share={share*100:.2f}%  G={gem_score*100:+.2f}"
         )
-        silver_n = lookup(silver3, path)
-        primary, secondary = (
-            (silver, gem_sets)
-            if silver_n and silver_n[0] >= n_min
-            else (gem_sets, silver)
+        print(
+            f"    your rank: wr={scored['wr']*100:.1f}% vs {scored['base']*100:.1f}%  "
+            f"n={scored['n_rank']:.0f}  p={scored['conf_rank']:.2f}   "
+            f"{gem_tier}: wr={scored['wr_prior']*100:.1f}% vs "
+            f"{scored['base_prior']*100:.1f}%  n={scored['n_prior']:.0f}  "
+            f"p={scored['conf_prior']:.2f}"
         )
         finished = joint_finish(
-            items, primary, secondary, path, pair, p0, p_avg, alpha_gem, lam_gem, cfg
+            items, silver, gem_sets, path, pair, p0, p_avg, alpha_gem, lam_gem, cfg
         )
         buy_ids, _situ = buy_plan(path, finished)
         branches, _weak = live_matchup_branches(
@@ -406,5 +427,5 @@ def hunt_gem_paths(
             + " -> ".join(item_name(items, iid) for iid in buy_ids)
         )
     if not gems:
-        print("  no underpicked cores cleared the gem floors")
+        print("  no underpicked core beat the baseline in both your rank and the replication sample")
     return gems

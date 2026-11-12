@@ -88,9 +88,9 @@ echo   %CB% %RST%  %WT%CHAMPION%RST%    %CT%%CHAMP%%RST%
 echo   %CB% %RST%  %WT%RANK%RST%        %CT%%RANK%%RST%
 echo   %IB% %RST%  %WT%FETCH%RST%       live Lolalytics
 echo   %CB% %RST%  %WT%SCORE%RST%       Markov U protocol
-echo   %TB% %RST%  %WT%GEM%RST%         two hunter item sets
+echo   %TB% %RST%  %WT%GEM%RST%         replicated hunter sets
 echo   %IB% %RST%  %WT%CHECK%RST%       yesterday on today
-echo   %CB% %RST%  %WT%INSTALL%RST%     three League item sets
+echo   %CB% %RST%  %WT%INSTALL%RST%     League item sets
 echo   %DT%#     # # #%RST%
 echo.
 
@@ -100,7 +100,7 @@ echo.
 
 if not "%ERR%"=="0" goto :fail
 echo   %CB%  %RST% %CB%  %RST% %CB%  %RST%
-echo   %OK%[OK]%RST%  %WT%Markov build plus two Gem Hunter sets are in the client.%RST%
+echo   %OK%[OK]%RST%  %WT%Markov build and any Gem Hunter sets are in the client.%RST%
 echo   %DT%Close League fully, reopen, select champion, open Item Sets.%RST%
 goto :done
 

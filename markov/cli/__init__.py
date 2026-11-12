@@ -6,4 +6,4 @@ from markov.cli.picker import (
     pick_tier_menu,
     prior_for_tier,
 )
-from markov.cli.printer import print_summary
+from markov.cli.printer import print_backtest, print_summary
