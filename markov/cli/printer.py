@@ -13,7 +13,9 @@ def print_backtest(cfg: dict, result: dict, items: dict[int, str]) -> None:
     print()
     print("=" * 64)
     print(f"  Backtest  {cfg.get('champion_name', cfg.get('champion'))}")
-    print(f"  {str(result['tier']).title()} / {str(result['region']).upper()}")
+    band = "+".join(str(t).title() for t in result.get("pool_tiers") or [result["tier"]])
+    print(f"  picked on {band} / {str(result['region']).upper()}")
+    print(f"  scored on {str(result['tier']).title()} alone, one patch later")
     print("=" * 64)
     if not result["pairs"]:
         print("No consecutive patches with usable data.")
@@ -54,12 +56,9 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
     print(f"  {cfg['build_title']}")
     ctx = decision.get("context") or {}
     pool = str(ctx.get("pool_region") or cfg["region"])
-    sample = (
-        f"{pool.upper()} pooled, {cfg['region'].upper()} as check"
-        if pool != cfg["region"]
-        else cfg["region"].upper()
-    )
-    print(f"  {cfg['tier'].title()} / {sample} / Patch {cfg['patch']}")
+    band = "+".join(str(t).title() for t in ctx.get("pool_tiers") or [cfg["tier"]])
+    print(f"  Scored on {band} / {pool.upper()} / Patch {cfg['patch']}")
+    print(f"  For {cfg['tier'].title()} {cfg['region'].upper()}")
     if ctx.get("alpha") is not None:
         print(f"  alpha={ctx['alpha']:g}  lambda={ctx.get('lambda')}  {ctx.get('hyper', {}).get('status', '')}")
     print("=" * 64)
@@ -102,13 +101,22 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
             "switched_clear_evidence": "switched: the previous default is clearly behind",
         }
         print(f"  Default: {reasons.get(ctx.get('core_choice'), ctx.get('core_choice'))}")
-    check = decision.get("local_check") or {}
-    if check.get("n"):
-        print(
-            f"  {cfg['tier'].title()} {cfg['region'].upper()} alone: "
-            f"wr={check['wr']*100:.2f}%  adv={check['advantage']*100:+.2f} "
-            f"+/-{check['ci95']*100:.2f}  n={check['n']:.0f}  ({check['status']})"
-        )
+        hyper = ctx.get("hyper") or {}
+        if hyper.get("top_core_votes") is not None:
+            print(
+                f"  Sensitivity: {hyper['top_core_votes']} of {hyper.get('cells')} "
+                "alpha/lambda settings rank the same core first"
+            )
+    for label, check in (
+        (f"{cfg['tier'].title()} {pool.upper()} alone", decision.get("rank_check") or {}),
+        (f"{cfg['tier'].title()} {cfg['region'].upper()} alone", decision.get("local_check") or {}),
+    ):
+        if check.get("n"):
+            print(
+                f"  {label}: wr={check['wr']*100:.2f}%  "
+                f"adv={check['advantage']*100:+.2f} +/-{check['ci95']*100:.2f}  "
+                f"n={check['n']:.0f}  ({check['status']})"
+            )
 
     # Buy order with gold
     total_gold = decision.get("total_gold")
@@ -204,7 +212,7 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
             )
             if g.get("conf_rank") is not None:
                 print(
-                    f"    beats baseline: your rank p={g['conf_rank']:.2f}, "
+                    f"    beats baseline: your rank band p={g['conf_rank']:.2f}, "
                     f"higher ranks p={g['conf_prior']:.2f} (n={g.get('n_prior'):.0f})"
                 )
             print(
@@ -220,4 +228,4 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
         print("Otherwise the client may overwrite ItemSets.json on exit.")
     else:
         print(f"\nOpen League and select {champ_name}. The sets appear under Item Sets.")
-        print(f"{cfg['build_title']} is the U path. Gem Hunter sets are named by the core's winrate in your rank.")
+        print(f"{cfg['build_title']} is the U path. Gem Hunter sets are named by the core's winrate in your rank band.")

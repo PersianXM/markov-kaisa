@@ -48,6 +48,13 @@ from markov.engine.math_utils import (
     unknown_utility,
 )
 from markov.engine.pipeline import build_decision
+from markov.engine.pooling import (
+    RANK_LADDER,
+    disjoint_plus_tier,
+    fetch_pooled,
+    merge_itemsets,
+    pool_tiers_for,
+)
 from markov.engine.stagewise import (
     CHAMP_TAGS,
     ITEMS_BY_TAG,

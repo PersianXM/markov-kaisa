@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from markov.engine.aggregation import actually_built
+from markov.engine.aggregation import actually_built, apply_share_floor
 from markov.engine.stagewise import rank_paths
 
 HYPER_GRID = (
@@ -17,12 +17,26 @@ HYPER_GRID = (
 )
 
 
-def compute_hyper_grid(silver: dict, p0: float, p_avg: float, cfg: dict) -> dict:
-    """Evaluates the top core across a grid of (alpha, lambda) hyperparameters."""
+def compute_hyper_grid(
+    silver: dict,
+    p0: float,
+    p_avg: float,
+    cfg: dict,
+    total_n: float | None = None,
+) -> dict:
+    """Evaluates the top core across a grid of (alpha, lambda) hyperparameters.
+
+    With ``total_n`` the same pick-share floor as the pipeline is applied, so the
+    grid ranks exactly the cores the pipeline can choose from.
+    """
     cores = actually_built(silver, 3)
     out = {}
     for alpha, lam in HYPER_GRID:
         rows = rank_paths(cores, p0, p_avg, alpha, cfg["n_min_core"], lam)
+        if total_n:
+            rows = apply_share_floor(
+                rows, total_n, float(cfg.get("min_pick_share_core", 0.01))
+            )
         if not rows:
             continue
         path, s = rows[0]

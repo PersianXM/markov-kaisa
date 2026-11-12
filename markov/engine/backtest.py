@@ -18,6 +18,7 @@ from markov.engine.aggregation import (
     scale_sample_floors,
 )
 from markov.engine.math_utils import normal_cdf, std_error
+from markov.engine.pooling import fetch_pooled, pool_tiers_for
 from markov.engine.stagewise import rank_paths
 
 
@@ -73,25 +74,35 @@ def run_backtest(
     fetch: Callable[[dict, str, str], dict],
     patches: list[str],
 ) -> dict:
-    """Runs the patch-to-patch backtest over consecutive ``patches`` (oldest first)."""
+    """Runs the patch-to-patch backtest over consecutive ``patches`` (oldest first).
+
+    Picks are made on the pooled sample the pipeline scores (the chosen rank plus
+    its neighbours) and judged on the chosen rank alone, one patch later.
+    """
     tier = str(cfg["tier"])
     region = str(cfg.get("pool_region") or cfg["region"])
-    samples: dict[str, dict] = {}
+    tiers = pool_tiers_for(
+        tier, int(cfg.get("pool_tier_span", 1)), exclude={str(cfg.get("prior_tier") or "")}
+    )
+    pooled: dict[str, dict] = {}
+    own: dict[str, dict] = {}
     for patch in patches:
         try:
-            samples[patch] = fetch({**cfg, "patch": patch}, tier, region)
+            pooled[patch], own[patch], _used = fetch_pooled(
+                {**cfg, "patch": patch}, fetch, tiers, region
+            )
         except Exception as exc:  # noqa: BLE001 - a missing patch just shortens the test
             print(f"  patch {patch}: no data ({exc})")
 
     pairs: list[dict] = []
     for train, test in zip(patches, patches[1:]):
-        if train not in samples or test not in samples:
+        if train not in pooled or test not in own:
             continue
-        picks = pick_cores(samples[train], cfg)
+        picks = pick_cores(pooled[train], cfg)
         if not picks:
             continue
-        model = evaluate_core(samples[test], picks["model"])
-        popular = evaluate_core(samples[test], picks["popular"])
+        model = evaluate_core(own[test], picks["model"])
+        popular = evaluate_core(own[test], picks["popular"])
         if not model or not popular:
             continue
         same = picks["model"] == picks["popular"]
@@ -127,6 +138,7 @@ def run_backtest(
         summary.update({"edge": edge, "edge_se": se, "p_model_better": normal_cdf(edge / se)})
     return {
         "tier": tier,
+        "pool_tiers": tiers,
         "region": region,
         "champion": cfg.get("champion"),
         "patches": patches,
@@ -134,7 +146,8 @@ def run_backtest(
         "summary": summary,
         "note": (
             "Edge = out-of-sample advantage of the model's core minus the most-played "
-            "core's, in winrate. It removes same-sample optimism and winner's curse, "
+            "core's, in winrate, measured in the chosen rank alone on the next patch. "
+            "It removes same-sample optimism and winner's curse, "
             "not selection effects: who chooses a build still differs between builds."
         ),
     }

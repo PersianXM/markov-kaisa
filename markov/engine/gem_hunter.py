@@ -382,7 +382,7 @@ def hunt_gem_paths(
             f"U={scored['U']*100:+.2f}  share={share*100:.2f}%  G={gem_score*100:+.2f}"
         )
         print(
-            f"    your rank: wr={scored['wr']*100:.1f}% vs {scored['base']*100:.1f}%  "
+            f"    your rank band: wr={scored['wr']*100:.1f}% vs {scored['base']*100:.1f}%  "
             f"n={scored['n_rank']:.0f}  p={scored['conf_rank']:.2f}   "
             f"{gem_tier}: wr={scored['wr_prior']*100:.1f}% vs "
             f"{scored['base_prior']*100:.1f}%  n={scored['n_prior']:.0f}  "

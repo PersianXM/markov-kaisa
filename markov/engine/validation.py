@@ -12,7 +12,8 @@ from markov.engine.math_utils import compact_score, score_path
 # Bumped whenever the meaning of U changes, so snapshots scored under an older
 # definition are never compared with today's numbers.
 # 2: U is the advantage over the pooled winrate of the same build depth.
-SCORE_VERSION = 2
+# 3: the scored sample is pooled over neighbouring ranks.
+SCORE_VERSION = 3
 
 
 def load_history() -> list[dict]:

@@ -30,6 +30,7 @@ from markov.engine.evolution import (
 from markov.engine.gem_hunter import gem_search_config, hunt_gem_paths
 from markov.engine.grid import compute_hyper_grid, select_hyperparams
 from markov.engine.math_utils import score, score_path
+from markov.engine.pooling import disjoint_plus_tier, fetch_pooled, pool_tiers_for
 from markov.engine.stagewise import joint_finish, live_matchup_branches, rank_paths
 from markov.engine.validation import active_blacklist, last_selected_core, load_history
 
@@ -44,20 +45,28 @@ def build_decision(
     html = fetch_champion_page(cfg)
     cfg["patch"] = resolve_live_patch(cfg)
 
-    # Likelihood: the chosen rank pooled over every region. One region alone is too
-    # thin to separate builds (a 1pp gap needs ~40k games per build); the region
-    # filter costs sample without changing which builds win.
+    # Likelihood: the chosen rank and its neighbours, pooled over every region. One
+    # rank in one region is too thin to separate builds (a 1pp gap needs ~40k games
+    # per build). Region does not change which builds win, and adjacent ranks agree
+    # closely enough that pooling them predicts the chosen rank better than it alone.
     region = str(cfg["region"])
     pool_region = str(cfg.get("pool_region") or region)
-    print(f"Fetching {cfg['tier'].title()} {pool_region.upper()} item sets (pooled sample)...")
+    pool_tiers = pool_tiers_for(
+        cfg["tier"],
+        int(cfg.get("pool_tier_span", 1)),
+        exclude={str(cfg.get("prior_tier") or "")},
+    )
+    band = "+".join(t.title() for t in pool_tiers)
+    print(f"Fetching {band} {pool_region.upper()} item sets (pooled sample)...")
     try:
-        silver = fetch_itemsets(cfg, cfg["tier"], pool_region)
+        silver, own_rank, pool_tiers = fetch_pooled(cfg, fetch_itemsets, pool_tiers, pool_region)
     except Exception as exc:
         if pool_region == region:
             raise
-        print(f"Pooled sample failed ({exc}); using {region.upper()} only.")
+        print(f"Pooled sample failed ({exc}); using {cfg['tier'].title()} {region.upper()} only.")
         pool_region = region
-        silver = fetch_itemsets(cfg, cfg["tier"], region)
+        pool_tiers = [cfg["tier"]]
+        silver = own_rank = fetch_itemsets(cfg, cfg["tier"], region)
     local = None
     if pool_region != region:
         print(f"Fetching {cfg['tier'].title()} {region.upper()} item sets (local check)...")
@@ -93,7 +102,7 @@ def build_decision(
     b2 = depth_baseline(agg2, fallback=b1)
     b3 = depth_baseline(agg3, fallback=b2)
 
-    grid = compute_hyper_grid(silver, b3, b3, cfg)
+    grid = compute_hyper_grid(silver, b3, b3, cfg, total_n)
     alpha, lam, hyper = select_hyperparams(history, today, silver, b3, b3, cfg, grid)
     print(
         f"Champion WR p0={p0:.4f}  depth baselines "
@@ -147,8 +156,16 @@ def build_decision(
     previous_core = last_selected_core(history, cfg.get("tier"), cfg.get("champion"))
     if previous_core in banned:
         previous_core = None
+    # A previous default that slipped just under the pick-share floor is still a
+    # measured core. It stays comparable, so a small change in popularity alone
+    # cannot force a switch; it is never the top candidate itself.
+    candidates = list(core_pool)
+    if previous_core and all(path != previous_core for path, _ in core_pool):
+        prev_score = score_path(agg3, previous_core, b3, b3, alpha, cfg["n_min_core"], lam)
+        if prev_score and prev_score["U"] is not None:
+            candidates.append((previous_core, prev_score))
     selected_core, core_score, tier_rows, core_reason = choose_core(
-        core_pool, previous_core, confidence
+        candidates, previous_core, confidence
     )
     tied = [row for row in tier_rows if row["tied"]]
     print(f"Core evidence (advantage vs depth-3 mean {b3*100:.2f}%):")
@@ -161,19 +178,29 @@ def build_decision(
             f"n={row['n']:.0f}  [{status}]"
         )
     print(f"Core choice: {core_reason}  ({len(tied)} core(s) statistically tied)")
+    agree = sum(1 for spec in grid.values() if spec.get("core") == tier_rows[0]["path"])
+    hyper["top_core_votes"] = agree
+    print(f"Sensitivity: {agree} of {len(grid)} alpha/lambda settings rank the same core first")
 
     pair = "_".join(selected_core.split("_")[:2])
     item1 = selected_core.split("_")[0]
     finished = joint_finish(items, silver, prior, selected_core, pair, b3, b3, alpha, lam, cfg)
     item1_score = score_path(agg1, item1, b1, b1, alpha, 0, lam) or item1_rows[0][1]
     item2_score = score_path(agg2, pair, b2, b2, alpha, 0, lam) or {}
+    rank_check = (
+        local_check(own_rank, selected_core, core_score) if len(pool_tiers) > 1 else None
+    )
     check = local_check(local, selected_core, core_score)
-    if check and check.get("n"):
-        print(
-            f"Local check {cfg['tier'].title()} {region.upper()}: "
-            f"wr={check['wr']*100:.2f}%  adv={check['advantage']*100:+.2f} "
-            f"+/-{check['ci95']*100:.2f}  n={check['n']:.0f}  ({check['status']})"
-        )
+    for label, row in (
+        (f"{cfg['tier'].title()} {pool_region.upper()} alone", rank_check),
+        (f"{cfg['tier'].title()} {region.upper()} alone", check),
+    ):
+        if row and row.get("n"):
+            print(
+                f"Check {label}: wr={row['wr']*100:.2f}%  "
+                f"adv={row['advantage']*100:+.2f} +/-{row['ci95']*100:.2f}  "
+                f"n={row['n']:.0f}  ({row['status']})"
+            )
 
     boots = finished["boots"]["id"]
     item4 = finished["item4"]["id"]
@@ -286,6 +313,7 @@ def build_decision(
             "tier": cfg["tier"],
             "region": cfg["region"],
             "pool_region": pool_region,
+            "pool_tiers": pool_tiers,
             "patch": cfg["patch"],
             "p0": p0,
             "p_avg": p_avg,
@@ -312,8 +340,11 @@ def build_decision(
             **{k: core_score[k] for k in ("wr", "tilde", "delta", "base", "U", "n")},
         },
         "core_tier": [
-            {**row, "name": path_name(items, row["path"])} for row in tier_rows[:8]
+            {**row, "name": path_name(items, row["path"])}
+            for row in tier_rows
+            if row in tier_rows[:8] or row["path"] == selected_core
         ],
+        "rank_check": rank_check,
         "local_check": check,
         "boots": {"id": boots, "name": item_name(items, boots)},
         "item4": {"id": item4, "name": item_name(items, item4)},
@@ -365,6 +396,12 @@ def build_decision(
     }
 
     gem_cfg = gem_search_config(cfg)
+    # A gem has to replicate in games the pooled sample has never seen.
+    gem_cfg["gem_prior_tier"], independent = disjoint_plus_tier(
+        pool_tiers, str(cfg.get("gem_prior_tier") or "platinum_plus")
+    )
+    if not independent:
+        print("Gem hunter: no rank above the pooled sample; replication is not independent.")
     decision["gems"] = hunt_gem_paths(
         items,
         gem_cfg,

@@ -7,6 +7,7 @@
   "tier": "silver",
   "region": "euw",
   "pool_region": "all",
+  "pool_tier_span": 1,
   "prior_tier": "emerald",
   "prior_region": "all",
   "fallback_prior_region": "all",

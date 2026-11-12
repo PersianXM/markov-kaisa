@@ -25,7 +25,7 @@
 
 ## Overview
 
-Markov Kai'Sa is a one-key generator for League of Legends item sets. It reads live champion ADC data from Lolalytics, scores each item path against the other paths at the same build depth, and writes up to **three item sets** into the client — one U-max default plus up to two Gem Hunter alternatives that replicated in your own rank.
+Markov Kai'Sa is a one-key generator for League of Legends item sets. It reads live champion ADC data from Lolalytics, pools your rank with its neighbours, scores each item path against the other paths at the same build depth, and writes up to **three item sets** into the client — one U-max default plus up to two Gem Hunter alternatives that replicated in your own rank.
 
 **Supported champions:**
 
@@ -78,7 +78,7 @@ Yesterday's core is rescored on today's sample. <code>--backtest</code> scores p
 <td width="33%" valign="top">
 <img src="docs/assets/icon-prior.png" alt="two-layer prior bricks" width="40"><br>
 <strong>RANK + PRIOR</strong><br>
-Your rank, pooled over all regions, is the likelihood. A higher rank lends only its <em>advantage</em> as the late-item prior.
+Your rank and its neighbours, pooled over all regions, are the likelihood. A higher rank lends only its <em>advantage</em> as the late-item prior.
 </td>
 </tr>
 <tr>
@@ -209,6 +209,7 @@ Edit `config.json` for paths and floors. Champion and rank do **not** belong the
 | `league_root` | League install path | `G:\Riot Games\League of Legends` |
 | `region` | Your server. Used only as a consistency check | `euw` |
 | `pool_region` | Region filter of the scored sample | `all` |
+| `pool_tier_span` | Neighbouring ranks pooled on each side of yours (`0` = your rank only) | `1` |
 | `alpha_rank` | Empirical Bayes shrinkage strength (fixed, not tuned on U) | `800` |
 | `lambda_risk` | CI penalty weight (fixed, not tuned on U) | `0.55` |
 | `tie_confidence` | P(top core is better) needed before a core stops counting as tied | `0.90` |
@@ -232,6 +233,7 @@ Edit `config.json` for paths and floors. Champion and rank do **not** belong the
   "tier": "silver",
   "region": "euw",
   "pool_region": "all",
+  "pool_tier_span": 1,
   "alpha_rank": 800,
   "lambda_risk": 0.55
 }
@@ -279,12 +281,13 @@ $\alpha$ and $\lambda$ are fixed in `config.json`. $U$ always grows as either on
 
 | Question | Sample | Why |
 | :--- | :--- | :--- |
-| What do I score? | Your rank, **all regions** | Region does not change which builds win (Silver EUW vs Silver KR core advantages differ by noise only), and one region is too thin: a 1pp gap needs about 40k games per build |
-| Does my server disagree? | Your rank, your region | Shown as a consistency check next to the pick |
-| Prior for late items | A higher rank, all regions | Only its advantage over its own baseline is transferred |
-| Gem replication | Platinum+, all regions | Independent of your rank's sample |
+| What do I score? | Your rank **and its neighbours**, **all regions** | Region does not change which builds win (Silver EUW vs Silver KR core advantages differ by noise only), adjacent ranks agree, and one rank in one region is too thin: a 1pp gap needs about 40k games per build |
+| Does my rank disagree? | Your rank alone, all regions | Shown as a consistency check next to the pick |
+| Does my server disagree? | Your rank, your region | Shown as a second consistency check |
+| Prior for late items | A higher rank, all regions | Only its advantage over its own baseline is transferred; never part of the pool |
+| Gem replication | The lowest `*_plus` filter above the pool | Shares no games with the scored sample |
 
-Rank is kept because it does change some answers: Silver and Gold agree, Silver and Platinum+ partly do not.
+**Why neighbours.** Rank does change some answers (Silver and Platinum+ partly disagree), so the pool stops at the adjacent ranks. Between adjacent ranks the spread of a core's advantage is 0 to 0.5 winrate points, far below the sampling noise of one rank. Measured on Kai'Sa over patches 16.17 to 16.22, predicting next-patch **Silver-alone** advantages from Bronze+Silver+Gold instead of Silver cut the squared error by 30% for cores, 22% for fourth items and 12% for fifth items. Plain sums are used; re-centring each rank or precision-weighting changed that by under 1%. `pool_tier_span: 2` (adds Platinum for Silver) measured 35% / 29% / 22%, at the price of leaning on ranks that play differently.
 
 ### Ties and the default core
 
@@ -296,17 +299,17 @@ P(\text{top} > c) = \Phi\!\left(\frac{\Delta_{\text{top}} - \Delta_c}{\sqrt{\sig
 \sigma^2 = \frac{\tilde p\,(1-\tilde p)}{n+\alpha}
 $$
 
-A core is **tied** with the top one while $P < $ `tie_confidence`. The summary lists the tier, and a previous default that is still tied is kept, so the build does not flip between runs on noise. It switches only when the previous default is clearly behind.
+A core is **tied** with the top one while $P < $ `tie_confidence`. The summary lists the tier, and a previous default that is still tied is kept, so the build does not flip between runs on noise. It switches only when the previous default is clearly behind. A previous default that drifted just below the pick-share floor stays comparable, so popularity alone cannot force a switch.
 
 ### Gem Hunter scoring
 
-Gem Hunter scans hundreds of rare cores, so the best-looking one is usually luck. A core only counts as a gem when it beats the depth-3 baseline in **your own rank** and again in an **independent higher-rank sample** (Platinum+ / all), each with $P \ge$ `gem_min_confidence`. A core that only wins in higher ranks is not a gem for your rank. Survivors keep the same $U$ plus a rarity bonus; between zero and two sets are written, never padded.
+Gem Hunter scans hundreds of rare cores, so the best-looking one is usually luck. A core only counts as a gem when it beats the depth-3 baseline in **your own rank band** and again in an **independent higher-rank sample** (Platinum+ / all for Silver), each with $P \ge$ `gem_min_confidence`. A core that only wins in higher ranks is not a gem for your rank. Survivors keep the same $U$ plus a rarity bonus; between zero and two sets are written, never padded.
 
 $$
 G = U_{\mathrm{gem}} + \nu \log(s_{\max} / s)
 $$
 
-$s$ is the core's pick share in your rank. Cores already chosen by the U path are excluded. Slot 1 prefers a different third item on the same first item. Slot 2 prefers a different first item. Both slots rank by $G$ from live data. Each surviving core gets its own League item set named by its raw winrate **in your rank** (`Gem Hunter 53%`).
+$s$ is the core's pick share in your rank band. Cores already chosen by the U path are excluded. Slot 1 prefers a different third item on the same first item. Slot 2 prefers a different first item. Both slots rank by $G$ from live data. Each surviving core gets its own League item set named by its raw winrate **in your rank band** (`Gem Hunter 53%`).
 
 ### Actually-Built aggregation
 
@@ -360,7 +363,7 @@ The 7-step pipeline runs every time you launch:
 
 ```text
 Step 1  ─  Resolve live patch from Lolalytics HTML
-Step 2  ─  Fetch Actually-Built item sets (rank pooled over regions, your region, prior)
+Step 2  ─  Fetch Actually-Built item sets (rank + neighbours over all regions, your region, prior)
 Step 3  ─  Compute per-depth baselines b_t; scale sample floors if early patch
 Step 4  ─  Fixed α, λ; grid reported as a sensitivity check
 Step 5  ─  Core by U on depth-3 evidence, tie tier, keep a tied previous default
@@ -382,7 +385,7 @@ Three consecutive `faded` verdicts trigger a **core blacklist** (default 7 days)
 
 ### Backtest
 
-Daily validation reuses the same patch's growing sample, so it cannot tell skill from luck. `--backtest N` freezes the pick on each of the last `N` patches and scores it on the **next** patch against the most-played core. It reports the pooled out-of-sample edge in winrate points with its interval. If that interval sits on zero, the model is not beating "build what everyone builds".
+Daily validation reuses the same patch's growing sample, so it cannot tell skill from luck. `--backtest N` freezes the pick on each of the last `N` patches, made on the pooled sample, and scores it on the **next** patch in **your rank alone** against the most-played core. It reports the pooled out-of-sample edge in winrate points with its interval. If that interval sits on zero, the model is not beating "build what everyone builds".
 
 <p align="center"><sub>■ ■  ■ ■</sub></p>
 
@@ -417,7 +420,7 @@ markov-kaisa/
 ├── markov/                 modular Python package
 │   ├── config.py           auto-detects League root & loads config
 │   ├── data/               DDragon & Lolalytics APIs + caching
-│   ├── engine/             Bayesian math, evidence tiers, backtest, evolutions, Gem Hunter
+│   ├── engine/             Bayesian math, rank pooling, evidence tiers, backtest, evolutions, Gem Hunter
 │   ├── client/             ItemSet JSON builder & client index installer
 │   └── cli/                interactive menus & colored summary printer
 ├── tests/                  automated test suite (unit tests)
@@ -474,7 +477,8 @@ No extra pip packages for the generator. Stdlib only (`http.client`, `json`, `ma
 [■] tie tiers and a sticky default core
 [■] gem replication in the player's own rank
 [■] patch-to-patch backtest
-[ ] pool neighbouring ranks (Silver and Gold agree)
+[■] pool neighbouring ranks, with a rank-alone consistency check
+[ ] tie tiers for late items (4–6 still switch between near-equal options)
 [ ] matchup-specific late items from data instead of fixed tables
 [ ] support synergy branches
 [ ] true 7-slot likelihood if Lolalytics adds itemSet6
