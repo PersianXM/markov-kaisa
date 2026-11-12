@@ -51,13 +51,11 @@ if not exist "%CHAMPFILE%" goto :no_champ
 set /p CHAMP=<"%CHAMPFILE%"
 if not defined CHAMP goto :no_champ
 
-set "RANKFILE=%~dp0output\selected_rank.txt"
-if exist "%RANKFILE%" del "%RANKFILE%" >nul 2>nul
-%PY% markov_kaisa.py --pick-tier
-if errorlevel 1 goto :cancelled
-if not exist "%RANKFILE%" goto :no_rank
-set /p RANK=<"%RANKFILE%"
-if not defined RANK goto :no_rank
+rem Rank comes from "tier" in config.json. The pool lists it first, then its neighbours.
+set "RANK="
+set "POOL="
+for /f "usebackq delims=" %%P in (`%PY% markov_kaisa.py --print-pool 2^>nul`) do set "POOL=%%P"
+if defined POOL for /f "tokens=1 delims=+" %%R in ("%POOL%") do set "RANK=%%R"
 goto :run_build
 
 :cancelled
@@ -74,18 +72,12 @@ echo   %CT%Press any key to close...%RST%
 pause >nul
 exit /b 1
 
-:no_rank
-echo   %ER%[X]  Rank was not selected.%RST%
-echo.
-echo   %CT%Press any key to close...%RST%
-pause >nul
-exit /b 1
-
 :run_build
 echo.
 echo   %DT%# # #     # #%RST%
 echo   %CB% %RST%  %WT%CHAMPION%RST%    %CT%%CHAMP%%RST%
-echo   %CB% %RST%  %WT%RANK%RST%        %CT%%RANK%%RST%
+if defined RANK echo   %CB% %RST%  %WT%RANK%RST%        %CT%%RANK%%RST%  %DT%config.json%RST%
+if defined POOL echo   %TB% %RST%  %WT%POOL%RST%        %POOL%
 echo   %IB% %RST%  %WT%FETCH%RST%       live Lolalytics
 echo   %CB% %RST%  %WT%SCORE%RST%       Markov U protocol
 echo   %TB% %RST%  %WT%GEM%RST%         replicated hunter sets
@@ -94,7 +86,7 @@ echo   %CB% %RST%  %WT%INSTALL%RST%     League item sets
 echo   %DT%#     # # #%RST%
 echo.
 
-%PY% markov_kaisa.py --champion %CHAMP% --tier %RANK%
+%PY% markov_kaisa.py --champion %CHAMP%
 set "ERR=%errorlevel%"
 echo.
 

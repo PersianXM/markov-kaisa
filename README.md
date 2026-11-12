@@ -34,9 +34,9 @@ Markov Kai'Sa is a one-key generator for League of Legends item sets. It reads l
 | Kai'Sa | `kaisa` | Bottom |
 | Tristana | `tristana` | Bottom |
 
-The launcher lets you pick your champion and rank with arrow keys before every run.
+The launcher lets you pick your champion with arrow keys before every run. Your rank comes from `tier` in `config.json`.
 
-Silver is only the **default cursor** in the rank menu. The same protocol runs on any Lolalytics bracket.
+Silver is only the **default**. The same protocol runs on any Lolalytics bracket.
 
 ```text
 YOU  ■  CHAMPION  ■  LOLALYTICS  ■  SCORE U  ■  ITEMSETS.JSON
@@ -56,7 +56,7 @@ Reads the patch Lolalytics is serving now. No hardcoded version.
 <td width="33%" valign="top">
 <img src="docs/assets/icon-rank.png" alt="three rank bricks" width="40"><br>
 <strong>ANY RANK</strong><br>
-Arrow keys in <code>RUN.bat</code>. Iron through Challenger, plus the <code>+ / all</code> filters.
+Set <code>tier</code> in <code>config.json</code>. Iron through Challenger, plus the <code>+ / all</code> filters.
 </td>
 <td width="33%" valign="top">
 <img src="docs/assets/icon-utility.png" alt="U-shaped brick" width="40"><br>
@@ -139,10 +139,11 @@ League install path is in `config.json` (`league_root`). Default points at `G:\R
 
 1. Run `RUN.bat`.
 2. **Up / Down** to pick a champion. **Enter** confirms. **Esc** cancels.
-3. **Up / Down** to pick a rank. **Enter** confirms. **Esc** cancels.
-4. Wait for the fetch + score pass.
-5. Fully close League, then reopen it.
-6. Select your champion. Open **Item Sets**. Use **Markov \<Champion\>**.
+3. Wait for the fetch + score pass.
+4. Fully close League, then reopen it.
+5. Select your champion. Open **Item Sets**. Use **Markov \<Champion\>**.
+
+The launcher does not ask for a rank. To change it, edit `tier` in `config.json`.
 
 ```bat
 RUN.bat
@@ -158,7 +159,7 @@ RUN.bat
 RUN.bat
 ```
 
-The launcher shows two interactive menus (champion → rank), runs the protocol, and installs the default item set plus any Gem Hunter sets that passed replication.
+The launcher shows the champion menu, reads your rank from `tier` in `config.json`, lists the ranks pooled around it, runs the protocol, and installs the default item set plus any Gem Hunter sets that passed replication.
 
 ### Command line
 
@@ -182,6 +183,7 @@ python markov_kaisa.py --champion kaisa --tier silver --backtest 5
 | `--pick-champion`, `--pick-champ` | Interactive champion picker menu |
 | `--tier` | Lolalytics rank filter (`iron` … `challenger`, `platinum_plus`, `all`) |
 | `--pick-tier` | Interactive rank picker menu |
+| `--print-pool` | Print the ranks pooled into the scored sample for `--tier`, then exit |
 | `--backtest [N]` | Patch-to-patch backtest over the last `N` patches (default 4). Installs nothing |
 
 ### Output files
@@ -412,7 +414,7 @@ set only when you want the underpicked path, not the conservative U path.
 
 ```text
 markov-kaisa/
-├── RUN.bat                 launcher: champion + rank picker
+├── RUN.bat                 launcher: champion picker, rank from config.json
 ├── markov_kaisa.py         clean CLI entrypoint (backward-compatible)
 ├── config.json             paths, floors, hyper defaults
 ├── README.md
@@ -434,7 +436,7 @@ markov-kaisa/
     ├── cache_items.json    DDragon item name cache
     ├── cache_champions.json DDragon champion cache
     ├── selected_champion.txt launcher state
-    └── selected_rank.txt   launcher state
+    └── selected_rank.txt   written by --pick-tier
 ```
 
 <p align="center"><sub>■  ■ ■ ■  ■</sub></p>

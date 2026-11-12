@@ -173,6 +173,11 @@ def parse_args() -> argparse.Namespace:
         help="Interactive up/down menu; writes the chosen tier for RUN.bat.",
     )
     parser.add_argument(
+        "--print-pool",
+        action="store_true",
+        help="Print the ranks pooled into the scored sample for --tier, then exit.",
+    )
+    parser.add_argument(
         "--backtest",
         nargs="?",
         type=int,
@@ -223,6 +228,14 @@ def main() -> int:
             out_path=OUTPUT_DIR / "selected_rank.txt",
         )
         return 0 if chosen else 1
+
+    if args.print_pool:
+        tier = args.tier or str(cfg.get("tier") or "silver")
+        pool = pool_tiers_for(
+            tier, int(cfg.get("pool_tier_span", 1)), exclude={prior_for_tier(tier)[0]}
+        )
+        print("+".join(t.title() for t in pool))
+        return 0
 
     if args.champion:
         cfg = apply_champion(cfg, args.champion)
