@@ -192,6 +192,17 @@ def get_early_components(
     return components
 
 
+# What a situational item is bought for.
+PURPOSES = {
+    # % penetration, % health and shredding
+    "vs_tanks": {"3036", "3033", "3302", "3153", "3135", "3137", "6653", "6694"},
+    # stasis, revive, shields and burst healing
+    "vs_burst": {"3157", "3026", "6673", "3102", "3072", "3053"},
+    # magic resistance
+    "vs_ap": {"3156", "3091", "3139", "3102", "2504"},
+}
+
+
 def get_adaptive_counter_items(
     profile: str,
     chosen_ids: set[str],
@@ -212,17 +223,9 @@ def get_adaptive_counter_items(
         return bool((detail.get("gold") or {}).get("purchasable", True))
 
     if ranked is not None:
-        purposes = {
-            # % penetration, % health and shredding
-            "vs_tanks": {"3036", "3033", "3302", "3153", "3135", "3137", "6653", "6694"},
-            # stasis, revive, shields and burst healing
-            "vs_burst": {"3157", "3026", "6673", "3102", "3072", "3053"},
-            # magic resistance
-            "vs_ap": {"3156", "3091", "3139", "3102", "2504"},
-        }
         return {
             key: [iid for iid in ranked if iid in wanted and iid not in chosen_ids and sold(iid)][:3]
-            for key, wanted in purposes.items()
+            for key, wanted in PURPOSES.items()
         }
 
     # Fixed lists: Lord Dominik's 3036, Mortal Reminder 3033, BotRK 3153, Terminus 3302,

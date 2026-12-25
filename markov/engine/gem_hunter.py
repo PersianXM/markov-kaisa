@@ -264,7 +264,7 @@ def rank_gem_cores(
 ) -> list[tuple[str, dict, float, float]]:
     """Ranks replicated underpicked cores by G = U + rarity bonus, excluding the default core.
 
-    Pick share is measured in the player's own rank. Fewer than ``gem_count`` cores
+    Pick share is measured in the player's own rank and over every order of the items. Fewer than ``gem_count`` cores
     (or none) are returned when not enough of them replicate; slots are never
     padded with unproven paths.
     """
@@ -278,6 +278,11 @@ def rank_gem_cores(
     base_rank = depth_baseline(silver3, fallback=p_avg)
     base_prior = depth_baseline(prior3, fallback=p_avg)
     total_rank = sum(games for games, _wins in silver3.values())
+    # The same three items in another order are not a rare build.
+    set_games: dict[frozenset[str], float] = {}
+    for path, (games, _wins) in silver3.items():
+        ident = core_identity(path)
+        set_games[ident] = set_games.get(ident, 0.0) + games
     scored: list[tuple[str, dict, float, float]] = []
     for path in silver3:
         ident = core_identity(path)
@@ -288,7 +293,7 @@ def rank_gem_cores(
         )
         if not s or s["U"] is None:
             continue
-        share = (s["n"] / total_rank) if total_rank else 0.0
+        share = (set_games[ident] / total_rank) if total_rank else 0.0
         if share < min_share or share > max_share:
             continue
         rarity_term = rarity * math.log(max(max_share, min_share) / max(share, min_share))
@@ -402,7 +407,7 @@ def hunt_gem_paths(
             payload=counter_payload,
             item_details=item_details,
             core_ids=path.split("_"),
-            ranked=finished["counter_pool"] or None,
+            pool=finished["counter_pool"],
             classes=classes,
         )
         title = gem_set_title(float(scored.get("wr") or 0.0), used_titles)

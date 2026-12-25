@@ -75,7 +75,8 @@ def upsert_client_index(cfg: dict, itemset: dict) -> Path:
     sets = list(data.get("itemSets") or [])
     replaced = False
     for i, existing in enumerate(sets):
-        if existing.get("uid") == itemset["uid"] or existing.get("title") == itemset["title"]:
+        # By uid only: gem titles repeat between champions, and a title may be the player's own.
+        if existing.get("uid") == itemset["uid"]:
             sets[i] = itemset
             replaced = True
             break
@@ -94,13 +95,12 @@ def write_json(path: Path, payload: dict) -> None:
 
 
 def prune_stale_recommended(cfg: dict, itemset: dict, keep_name: str | None = None) -> list[Path]:
-    """Removes old item set files matching the current set's UID or title in the champion directory."""
+    """Removes old item set files matching the current set's UID in the champion directory."""
     dest_dir = Path(cfg["itemset_dir"])
     keep = {Path(cfg["itemset_filename"]).name, "RIOT_ItemSet_GemHunter_1.json", "RIOT_ItemSet_GemHunter_2.json"}
     if keep_name:
         keep.add(Path(keep_name).name)
     uid = itemset.get("uid")
-    title = itemset.get("title")
     removed: list[Path] = []
     if not dest_dir.is_dir():
         return removed
@@ -111,7 +111,7 @@ def prune_stale_recommended(cfg: dict, itemset: dict, keep_name: str | None = No
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        if data.get("uid") == uid or data.get("title") == title:
+        if data.get("uid") == uid:
             path.unlink()
             removed.append(path)
     return removed

@@ -8,6 +8,7 @@ advantage is tracked by a one-dimensional Kalman filter:
   exactly the shrinkage ``alpha`` has always meant;
 * each earlier patch is a noisy measurement of it;
 * between patches it drifts by ``drift`` (and decays toward 0 accordingly);
+* a new season changes more than a patch does, so that step drifts by ``season_drift``;
 * the higher-rank sample is one more measurement, with ``rank_gap`` of extra noise
   because higher ranks play the build differently.
 
@@ -34,9 +35,16 @@ class CarriedEvidence:
         drift: float = 0.006,
         rank_gap: float = 0.01,
         break_z: float = 3.5,
+        season_steps: Iterable[int] = (),
+        season_drift: float = 0.012,
     ) -> None:
-        """``earlier`` holds the pooled samples of past patches, oldest first."""
-        self.earlier = [sample for sample in earlier if sample]
+        """``earlier`` holds the pooled samples of past patches, oldest first.
+
+        ``season_steps`` lists the positions in ``earlier`` after which a season ended.
+        """
+        self.earlier = list(earlier)
+        self.season_steps = set(season_steps)
+        self.season_drift = season_drift
         self.higher_rank = higher_rank or None
         self.drift = drift
         self.rank_gap = rank_gap
@@ -78,7 +86,6 @@ class CarriedEvidence:
         """
         unit = max(base * (1.0 - base), 1e-9)
         ignorance = unit / max(alpha, 1.0)
-        keep = max(0.0, 1.0 - self.drift**2 / ignorance)
         mean, var = 0.0, ignorance
 
         def measure(row: tuple[float, float] | None, extra: float = 0.0) -> None:
@@ -91,6 +98,8 @@ class CarriedEvidence:
 
         for index in range(len(self.earlier)):
             measure(self._measured(index, name, tally).get(option))
+            step = self.season_drift if index in self.season_steps else self.drift
+            keep = max(0.0, 1.0 - step**2 / ignorance)
             mean *= keep**0.5
             var = keep * var + (1.0 - keep) * ignorance
 
@@ -128,11 +137,23 @@ class CarriedEvidence:
         return self.prior(("path", depth, prefix), tally, path, base, alpha, observed)
 
 
-def build_evidence(cfg: dict, earlier: Iterable[dict], higher_rank: dict | None) -> CarriedEvidence:
-    """Creates the evidence object with the noise levels from config.json."""
+def build_evidence(
+    cfg: dict,
+    earlier: Iterable[tuple[str, dict]],
+    higher_rank: dict | None,
+    patch: str,
+) -> CarriedEvidence:
+    """Creates the evidence object with the noise levels from config.json.
+
+    ``earlier`` holds (patch, pooled sample), oldest first; ``patch`` is the scored one.
+    """
+    rows = [(label, sample) for label, sample in earlier if sample]
+    seasons = [label.split(".")[0] for label, _sample in rows] + [str(patch).split(".")[0]]
     return CarriedEvidence(
-        earlier,
+        [sample for _label, sample in rows],
         higher_rank,
         drift=float(cfg.get("carry_drift", 0.006)),
         rank_gap=float(cfg.get("carry_rank_gap", 0.01)),
+        season_steps=[i for i in range(len(rows)) if seasons[i] != seasons[i + 1]],
+        season_drift=float(cfg.get("carry_season_drift", 0.012)),
     )

@@ -99,7 +99,9 @@ class TestFreshPatch(unittest.TestCase):
             return {"itemSet1": [["1", n, n / 2]]}
 
         cfg = {"patch": "16.5", "tier": "silver", "region": "euw", "champion": "kaisa"}
-        with mock.patch.object(pipeline, "fetch_itemsets", fetch):
+        with mock.patch.object(pipeline, "fetch_itemsets", fetch), mock.patch.object(
+            pipeline, "load_patches", lambda: ["16.5", "16.4"]
+        ):
             return cfg, pipeline._load_sample(cfg, ["silver", "gold"], "all")
 
     def test_previous_patch_is_scored_while_the_new_one_is_empty(self):

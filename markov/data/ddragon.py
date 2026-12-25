@@ -56,16 +56,46 @@ def ddragon_patch() -> str:
     return ".".join(str(versions[0]).split(".")[:2])
 
 
-def load_item_details() -> dict[str, dict]:
-    """Loads detailed DDragon item database with stats, gold, and component trees."""
+def load_patches() -> list[str]:
+    """Every League patch, newest first, across seasons (16.1 follows 15.24).
+
+    The last patch number of a season differs from year to year, so it is read from
+    Riot's version list. Returns [] when neither the list nor a cached copy is available.
+    """
+    name = "cache_patches.json"
+    cached = read_cache(name)
+    if cached and cache_is_fresh(name, 1.0):
+        return cached
+    try:
+        versions = http_json(
+            "https://ddragon.leagueoflegends.com/api/versions.json", timeout=DDRAGON_TIMEOUT
+        )
+        patches = list(dict.fromkeys(".".join(str(v).split(".")[:2]) for v in versions))
+        patches = [p for p in patches if p.replace(".", "", 1).isdigit()]
+        write_cache(name, patches)
+        return patches
+    except Exception:
+        return cached or []
+
+
+def load_item_details(refresh: bool = False) -> dict[str, dict]:
+    """Loads detailed DDragon item database with stats, gold, and component trees.
+
+    ``refresh`` skips the week-long cache, for when a new patch may have removed items.
+    """
     global _ITEM_DETAILS_CACHE
-    if _ITEM_DETAILS_CACHE is not None:
+    if _ITEM_DETAILS_CACHE is not None and not refresh:
         return _ITEM_DETAILS_CACHE
 
     # New items ship with patches, so a cache older than a week is refetched; the
     # stale copy is only a fallback when Data Dragon cannot be reached.
     cached = read_cache("cache_item_details.json")
-    if cached and isinstance(cached, dict) and cache_is_fresh("cache_item_details.json"):
+    if (
+        cached
+        and isinstance(cached, dict)
+        and not refresh
+        and cache_is_fresh("cache_item_details.json")
+    ):
         _ITEM_DETAILS_CACHE = cached
         return _ITEM_DETAILS_CACHE
 

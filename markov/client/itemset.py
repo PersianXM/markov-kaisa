@@ -46,7 +46,8 @@ def make_itemset(
         blocks.append(block("Q Evolution Rush Components", q_rush_items))
 
     blocks.append(block("Buy order (default)", buy_ids))
-    blocks.append(block("Late swaps (replace item 4-6)", situ_ids))
+    if situ_ids:
+        blocks.append(block("Late swaps (replace item 4-6)", situ_ids))
 
     for branch in branches:
         ids = [row["id"] for row in branch.get("items") or []]

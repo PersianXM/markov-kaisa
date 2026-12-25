@@ -258,6 +258,8 @@ def update_blacklist(
         and row.get("date")
         and (row.get("validation") or {}).get("status") == "compared"
     ]
+    # Several runs on one day are one observation; the last one counts.
+    compared = list({row["date"]: row for row in compared}.values())
     if len(compared) < streak_n:
         return None
     last = compared[-streak_n:]

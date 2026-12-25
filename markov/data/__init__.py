@@ -12,6 +12,7 @@ from markov.data.ddragon import (
     load_champions,
     load_item_details,
     load_items,
+    load_patches,
     path_name,
 )
 from markov.data.lolalytics import (

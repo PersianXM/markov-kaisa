@@ -74,6 +74,21 @@ def resolve_live_patch(cfg: dict, html: str | None = None) -> str:
     return patch
 
 
+def clean_itemsets(itemsets: dict) -> dict:
+    """Drops rows that are not [path, games, wins] with 0 <= wins <= games."""
+
+    def usable(row: Any) -> bool:
+        try:
+            return bool(row[0]) and 0 <= float(row[2]) <= float(row[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            return False
+
+    return {
+        key: [row for row in rows if usable(row)] if isinstance(rows, list) else rows
+        for key, rows in itemsets.items()
+    }
+
+
 def fetch_itemsets(cfg: dict, tier: str, region: str) -> dict:
     """Fetches Actually-Built item set data from Lolalytics API."""
     url = (
@@ -84,7 +99,7 @@ def fetch_itemsets(cfg: dict, tier: str, region: str) -> dict:
     raw = http_json(url)
     if "itemSets" not in raw:
         raise RuntimeError(f"No itemSets in response for {tier}/{region}")
-    return raw["itemSets"]
+    return clean_itemsets(raw["itemSets"])
 
 
 def fetch_past_itemsets(cfg: dict, tier: str, region: str) -> dict:

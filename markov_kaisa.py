@@ -62,6 +62,7 @@ from markov.data import (
     load_champions,
     load_item_details,
     load_items,
+    load_patches,
     parse_runes,
     parse_skill_order,
     parse_start_sets,
@@ -205,7 +206,7 @@ def backtest_main(cfg: dict, count: int) -> int:
         cfg["patch"] = resolve_live_patch(cfg)
         live = cfg["patch"]
         count = max(count, 1)
-        older = list(reversed(previous_patches(live, count + int(cfg.get("carry_patches", 4)))))
+        older = list(reversed(previous_patches(live, count + int(cfg.get("carry_patches", 4)), load_patches())))
         patches = older[-count:] + [live]
         warmup = older[:-count]
 
@@ -250,8 +251,17 @@ def main() -> int:
         )
         return 0 if chosen else 1
 
+    cfg["tier"] = str(args.tier or cfg.get("tier") or "silver").strip().lower()
+    if cfg["tier"] not in LOLALYTICS_TIERS:
+        print(
+            f"ERROR: Unknown tier '{cfg['tier']}' in config.json. "
+            f"Use one of: {', '.join(LOLALYTICS_TIERS)}",
+            file=sys.stderr,
+        )
+        return 1
+
     if args.print_pool:
-        tier = args.tier or str(cfg.get("tier") or "silver")
+        tier = cfg["tier"]
         pool = pool_tiers_for(
             tier, int(cfg.get("pool_tier_span", 1)), exclude={prior_for_tier(tier)[0]}
         )
@@ -259,7 +269,6 @@ def main() -> int:
         return 0
 
     if args.tier:
-        cfg["tier"] = args.tier
         print(f"Rank override from launcher: {args.tier}")
 
     cfg["prior_tier"], cfg["fallback_prior_region"] = prior_for_tier(cfg["tier"])

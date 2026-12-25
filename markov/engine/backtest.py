@@ -23,12 +23,25 @@ from markov.engine.pooling import fetch_earlier, fetch_pooled, pool_tiers_for, s
 from markov.engine.stagewise import rank_paths
 
 
-def previous_patches(patch: str, count: int) -> list[str]:
-    """Lists up to ``count`` patches before ``patch`` within the same season, newest first."""
+def patch_key(patch: str) -> tuple[int, int]:
+    """Sortable (season, number) of a patch. Raises ValueError when it is not one."""
+    major, minor = str(patch).split(".")[:2]
+    return int(major), int(minor)
+
+
+def previous_patches(patch: str, count: int, known: list[str] | None = None) -> list[str]:
+    """Lists up to ``count`` patches before ``patch``, newest first.
+
+    ``known`` is Riot's patch list (``load_patches``) and carries the search into the
+    previous season. Without it only the same season can be counted back.
+    """
     try:
-        major, minor = (int(part) for part in str(patch).split(".")[:2])
+        major, minor = patch_key(patch)
     except ValueError:
         return []
+    if known:
+        older = sorted((p for p in known if patch_key(p) < (major, minor)), key=patch_key)
+        return older[::-1][: max(count, 0)]
     return [f"{major}.{m}" for m in range(minor - 1, max(minor - 1 - count, 0), -1)]
 
 
@@ -103,6 +116,10 @@ def prediction_error(train: dict, test: dict, cfg: dict, evidence, min_games: fl
     for depth in (3, 4, 5):
         now, later = actually_built(train, depth), actually_built(test, depth)
         bases = _baselines(now, later, by_prefix=depth > 3)
+        totals_later: dict = {}
+        for path, (games, _wins) in later.items():
+            group = path.rsplit("_", 1)[0] if depth > 3 else None
+            totals_later[group] = totals_later.get(group, 0.0) + games
         for path, (games, wins) in later.items():
             prefix = None if depth == 3 else path.rsplit("_", 1)[0]
             base, test_base = bases.get(prefix, (None, None))
@@ -110,7 +127,9 @@ def prediction_error(train: dict, test: dict, cfg: dict, evidence, min_games: fl
             if games < min_games or base is None or test_base is None or not seen:
                 continue
             truth = wins / games - test_base
-            noise = std_error(wins / games, games) ** 2
+            # The test baseline contains this path, which cancels part of its noise.
+            share = games / totals_later[prefix]
+            noise = std_error(wins / games, games) ** 2 * (1.0 - share)
             centre, strength = evidence.path_prior(path, base, alpha, seen, prefix)
             guesses = {
                 "carried": (seen[1] + strength * centre) / (seen[0] + strength) - base,
@@ -160,15 +179,14 @@ def run_backtest(
     for index, (train, test) in enumerate(zip(patches, patches[1:])):
         if train not in pooled or test not in own:
             continue
-        past = [sample for _patch, sample in warm]
-        past += [pooled[p] for p in patches[:index] if p in pooled]
+        past = warm + [(p, pooled[p]) for p in patches[:index] if p in pooled]
         higher = None
         if use_prior:
             try:
                 higher = fetch({**cfg, "patch": train}, prior_tier, str(cfg.get("prior_region") or region))
             except Exception as exc:  # noqa: BLE001 - only makes the pick more cautious
                 print(f"  {prior_tier.title()} {train} unavailable ({exc})")
-        evidence = build_evidence(cfg, past[-keep:] if keep > 0 else [], higher)
+        evidence = build_evidence(cfg, past[-keep:] if keep > 0 else [], higher, train)
         for name, value in prediction_error(pooled[train], own[test], cfg, evidence).items():
             errors[name] += value
         picks = pick_cores(pooled[train], cfg, evidence)

@@ -73,6 +73,23 @@ def shares_games(tiers: Iterable[str], other: str) -> bool:
     return any(ranks_of(tier) & ranks_of(name) for tier in tiers)
 
 
+def drop_unsold(itemsets: dict, item_details: dict[str, dict]) -> dict:
+    """Removes every build holding an item the shop no longer sells."""
+
+    def sold(path: str) -> bool:
+        return all(
+            (item_details.get(iid, {}).get("gold") or {}).get("purchasable")
+            for iid in str(path).split("_")
+        )
+
+    if not item_details:
+        return itemsets
+    return {
+        key: [row for row in rows if sold(row[0])] if isinstance(rows, list) else rows
+        for key, rows in itemsets.items()
+    }
+
+
 def merge_itemsets(samples: Iterable[dict]) -> dict:
     """Sums games and wins per path across Lolalytics item-set payloads."""
     merged: dict[str, dict[str, list[float]]] = {}

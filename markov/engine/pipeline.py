@@ -5,7 +5,14 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 
-from markov.data.ddragon import item_name, load_champion_classes, load_champions, path_name
+from markov.data.ddragon import (
+    item_name,
+    load_champion_classes,
+    load_champions,
+    load_item_details,
+    load_patches,
+    path_name,
+)
 from markov.data.lolalytics import (
     choose_start_items,
     fetch_baseline,
@@ -38,6 +45,7 @@ from markov.engine.math_utils import score, score_path
 from markov.engine.pooling import (
     FETCH_WORKERS,
     disjoint_plus_tier,
+    drop_unsold,
     fetch_earlier,
     fetch_pooled,
     pool_tiers_for,
@@ -61,7 +69,7 @@ def _load_sample(
     live = cfg["patch"]
     error: Exception | None = None
     best: tuple[float, str, tuple[dict, dict, list[str], str]] | None = None
-    for patch in [live] + previous_patches(live, 1):
+    for patch in [live] + previous_patches(live, 1, load_patches()):
         cfg["patch"] = patch
         for tier_list, area in ((tiers, pool_region), ([cfg["tier"]], region)):
             try:
@@ -125,7 +133,12 @@ def build_decision(
     )
     band = "+".join(t.title() for t in pool_tiers)
     print(f"Fetching {band} {pool_region.upper()} item sets (pooled sample)...")
+    live_patch = cfg["patch"]
     silver, own_rank, pool_tiers, pool_region = _load_sample(cfg, pool_tiers, pool_region)
+    if cfg["patch"] != live_patch:
+        # Last patch's builds are about to be played on this patch's shop.
+        item_details = load_item_details(refresh=True) or item_details
+        silver, own_rank = (drop_unsold(row, item_details) for row in (silver, own_rank))
 
     print(
         f"Fetching {cfg['tier'].title()} {region.upper()} (local check), "
@@ -148,13 +161,13 @@ def build_decision(
     # Earlier patches measured mostly the same builds. Their evidence is carried
     # forward, discounted for the drift between patches (see ``carryover``).
     count = int(cfg.get("carry_patches", 4))
-    wanted = list(reversed(previous_patches(cfg["patch"], count))) if count > 0 else []
+    wanted = list(reversed(previous_patches(cfg["patch"], count, load_patches()))) if count > 0 else []
     earlier: list[tuple[str, dict]] = []
     if wanted:
         print(f"Loading earlier patches {', '.join(wanted)} (kept on disk)...")
         earlier = fetch_earlier(cfg, fetch_past_itemsets, pool_tiers, pool_region, wanted)
     higher = None if shares_games(pool_tiers, str(cfg["prior_tier"])) else prior
-    evidence = build_evidence(cfg, [sample for _patch, sample in earlier], higher)
+    evidence = build_evidence(cfg, earlier, higher, cfg["patch"])
     compat = ItemCompatibility([sample for _patch, sample in earlier] + [silver])
 
     p0, p_avg = fetch_baseline(cfg, html or None)
@@ -345,7 +358,7 @@ def build_decision(
         payload=counter_payload,
         item_details=item_details,
         core_ids=core_ids,
-        ranked=finished["counter_pool"] or None,
+        pool=finished["counter_pool"],
         classes=classes,
     )
     if weak_rows:

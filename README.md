@@ -213,10 +213,12 @@ Edit `config.json` for paths and floors. Champion and rank do **not** belong the
 | `pool_tier_span` | Neighbouring ranks pooled on each side of yours (`0` = your rank only) | `1` |
 | `carry_patches` | Earlier patches whose evidence is carried forward (`0` = off) | `4` |
 | `carry_drift` | How far a build's true advantage moves between patches (winrate, 1 sd) | `0.006` |
+| `carry_season_drift` | The same, across the start of a new season | `0.012` |
 | `carry_rank_gap` | Extra noise put on the higher rank's evidence (winrate, 1 sd) | `0.01` |
 | `min_patch_games` | Below this many games on a new patch, the previous patch is scored | `2000` |
 | `alpha_rank` | Empirical Bayes shrinkage strength (fixed, not tuned on U) | `800` |
 | `lambda_risk` | CI penalty weight (fixed, not tuned on U) | `0.55` |
+| `swap_slack` | Hide a swap once the data puts it this far below the other late items | `0.01` |
 | `tie_confidence` | P(top core is better) needed before a core stops counting as tied | `0.90` |
 | `n_min_*` | Hard sample floors by stage (scale on fresh patches) | varies |
 | `min_pick_share_*` | Drop rare paths below this share | varies |
@@ -314,7 +316,7 @@ $$
 G = U_{\mathrm{gem}} + \nu \log(s_{\max} / s)
 $$
 
-$s$ is the core's pick share in your rank band. Cores already chosen by the U path are excluded. Slot 1 prefers a different third item on the same first item. Slot 2 prefers a different first item. Both slots rank by $G$ from live data. Each surviving core gets its own League item set named by its raw winrate **in your rank band** (`Gem Hunter 53%`).
+$s$ is the share of your rank band that builds the same three items in any order. Cores already chosen by the U path are excluded. Slot 1 prefers a different third item on the same first item. Slot 2 prefers a different first item. Both slots rank by $G$ from live data. Each surviving core gets its own League item set named by its raw winrate **in your rank band** (`Gem Hunter 53%`).
 
 ### Actually-Built aggregation
 
@@ -359,14 +361,16 @@ Earlier patches are measurements $\hat a_k$, the advantage drifts by `carry_drif
 
 | Share of the patch seen | Path forecast error, before → after | Advantage of the picked core, before → after | Gain (± 1 s.e., 6 patches) |
 | :--- | :---: | :---: | :---: |
-| Kai'Sa 5% | 1.30 → 0.0 | +1.85 → +2.33 | +0.48 ± 0.25 |
-| Kai'Sa 20% | 0.64 → 0.0 | +2.22 → +2.61 | +0.39 ± 0.21 |
-| Kai'Sa 60% | 0.02 → 0.0 | +2.28 → +2.59 | +0.30 ± 0.16 |
-| Tristana 5% | 3.12 → 0.0 | +2.43 → +2.58 | +0.15 ± 0.10 |
-| Tristana 20% | 1.37 → 0.0 | +2.57 → +2.62 | +0.05 ± 0.05 |
-| Tristana 60% | 0.00 → 0.0 | +2.57 → +2.57 | 0.00 |
+| Kai'Sa 5% | 1.48 → 0.16 | +1.85 → +2.33 | +0.48 ± 0.25 |
+| Kai'Sa 20% | 0.83 → 0.11 | +2.22 → +2.61 | +0.39 ± 0.21 |
+| Kai'Sa 60% | 0.27 → 0.05 | +2.28 → +2.59 | +0.30 ± 0.16 |
+| Tristana 5% | 3.42 → 0.28 | +2.43 → +2.58 | +0.15 ± 0.10 |
+| Tristana 20% | 1.70 → 0.24 | +2.57 → +2.62 | +0.05 ± 0.05 |
+| Tristana 60% | 0.47 → 0.07 | +2.57 → +2.57 | 0.00 |
 
-Error is squared winrate points over all 3 to 5 item paths, with sampling noise subtracted; 0.0 means what is left cannot be told from noise. The forecast gain is large and holds for both champions. The gain in the picked core points the same way but is within about two standard errors, so read it as likely, not proven. The noise levels came from a coarse grid on these same patches; neighbouring values score nearly the same. On a complete patch the core was already right: in `--backtest 4` carried evidence changed no Kai'Sa or Tristana pick.
+Error is squared winrate points over all 3 to 5 item paths, with sampling noise subtracted. The forecast gain is large and holds for both champions. The gain in the picked core points the same way but is within about two standard errors, so read it as likely, not proven. The noise levels came from a coarse grid on these same patches; neighbouring values score nearly the same. On a complete patch the core was already right: in `--backtest 4` carried evidence changed no Kai'Sa or Tristana pick.
+
+**New season.** Riot's own patch list says which patch came before X.1, so evidence and the early-patch fallback continue across the season boundary. That step drifts by the larger `carry_season_drift`, and builds with items the shop no longer sells are dropped when the previous patch is scored. Simulated with the first games of 16.24 played as a season opener, the average advantage of the picked core after 2,000 games rose from +0.64 to +2.20 for Kai'Sa and from +1.84 to +2.75 for Tristana. This is a best case: a real season opener changes items, no such rollover is available to test on, and `carry_season_drift` is therefore a judgement, not a fit.
 
 | Your rank | Prior rank |
 | :--- | :--- |
@@ -415,7 +419,7 @@ Daily validation reuses the same patch's growing sample, so it cannot tell skill
 | :--- | :--- |
 | Starting | Blade + potion |
 | Buy order | Default 7-slot path |
-| Late swaps | Replace items 4–6 only |
+| Late swaps | Replace items 4–6 only. "Instead of X" means the swap cannot be bought next to X |
 | Vs live weak matchups | Late swaps for hardest current counters |
 | Vs tanks / burst / AP | Late swaps that players of this core really finish, best first |
 | Wards | Control + sweeper |
@@ -507,7 +511,7 @@ No extra pip packages for the generator. Stdlib only (`http.client`, `json`, `ma
 [ ] true 7-slot likelihood if Lolalytics adds itemSet6
 ```
 
-This remains an **under-model estimator**, not a causal proof of the best build. Baselines, replication and the backtest remove noise and survivorship; they do not remove selection, since the players who choose a build differ from those who do not.
+This remains an **under-model estimator**, not a causal proof of the best build. The same three items in a different order can differ by about 2 winrate points, as much as the edge being maximised, and part of that is players who were already ahead. Do not read an advantage as winrate you will gain. Baselines, replication and the backtest remove noise and survivorship; they do not remove selection, since the players who choose a build differ from those who do not.
 
 <p align="center"><sub>■  ■  ■</sub></p>
 

@@ -6,10 +6,12 @@ from markov.data.ddragon import is_boots
 from markov.engine.aggregation import actually_built, depth_baseline
 from markov.engine.compat import ItemCompatibility
 from markov.engine.evolution import (
+    PURPOSES,
     determine_damage_profile,
     get_adaptive_counter_items,
 )
 from markov.engine.math_utils import (
+    ci95,
     hierarchical_tilde,
     late_utility,
     lookup,
@@ -366,6 +368,7 @@ def list_presence_items(
     for iid, (games, wins) in options.items():
         if games < n_min:
             continue
+        strength = alpha
         if evidence is not None:
             centre, strength = evidence.prior(
                 ("presence", core), tally, iid, base, alpha, (games, wins)
@@ -384,6 +387,7 @@ def list_presence_items(
                 "tilde": tilde,
                 "base": base,
                 "U": utility,
+                "best_case": tilde - base + ci95(tilde, games + strength),
                 "source": "late-presence",
             }
         )
@@ -515,8 +519,21 @@ def joint_finish(
 
     assert best is not None
     # Best first: the general swaps, and the wider list the counter branches choose from.
-    best["leftovers"] = [row for row in presence if compat.fits(row["id"], core_ids)]
-    best["counter_pool"] = [row["id"] for row in swaps if compat.fits(row["id"], core_ids)]
+    # A swap replaces one of items 4-6, so it has to fit the core and at least two of
+    # them. Counter items are bought in hard games, hence some slack before the data
+    # rules one out.
+    late = [best[slot]["id"] for slot in ("item4", "item5", "item6")]
+    slack = float(cfg.get("swap_slack", 0.01))
+    clashes: dict[str, list[str]] = {}
+    for row in swaps:
+        iid = row["id"]
+        if iid in late or row["best_case"] < -slack or not compat.fits(iid, core_ids):
+            continue
+        blocked = [other for other in late if not compat.compatible(iid, other)]
+        if len(blocked) <= 1:
+            clashes[iid] = blocked
+    best["leftovers"] = [row for row in presence if clashes.get(row["id"]) == []]
+    best["counter_pool"] = clashes
     return best
 
 
@@ -606,13 +623,13 @@ def live_matchup_branches(
     payload: dict | None = None,
     item_details: dict[str, dict] | None = None,
     core_ids: list[str] | None = None,
-    ranked: list[str] | None = None,
+    pool: dict[str, list[str]] | None = None,
     classes: dict[int, list[str]] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Build pre-game late-item branches from live Lolalytics counters with damage-profile adaptivity.
 
-    ``ranked`` (items measured with this core, best first) limits every branch to
-    swaps that players of this core really finish.
+    ``pool`` limits every branch to swaps players of this core really finish: items
+    best first, each with the default late item it cannot be combined with, if any.
     """
     if payload is None:
         try:
@@ -623,6 +640,7 @@ def live_matchup_branches(
             print(f"Counter fetch failed ({exc}); using archetype branches only.")
             payload = {}
 
+    ranked = None if pool is None else list(pool)
     rows = list(payload.get("counters") or [])
     stats = payload.get("stats") or {}
     weak_ids = [int(x) for x in (stats.get("counters") or {}).get("weak") or []]
@@ -711,4 +729,32 @@ def live_matchup_branches(
             }
         )
 
+    for branch in branches:
+        _settle_clashes(branch, pool or {}, item_details or {})
     return branches, weak_rows
+
+
+def _settle_clashes(branch: dict, pool: dict[str, list[str]], item_details: dict) -> None:
+    """Keeps a block buyable next to the default items 4-6.
+
+    Swaps that fit everywhere win. When a block only has swaps that exclude one
+    default item, its title says which item to leave out. Trading one item for another
+    of the same kind (Lord Dominik's for Mortal Reminder) is no answer to anything.
+    """
+    free = [iid for iid in branch["ids"] if not pool.get(iid)]
+    if free or not branch["ids"]:
+        branch["ids"] = free
+        return
+    useful = [
+        iid
+        for iid in branch["ids"]
+        if not any(
+            iid in wanted and pool[iid][0] in wanted
+            for wanted in (PURPOSES["vs_tanks"], PURPOSES["vs_ap"])
+        )
+    ]
+    replaced = pool[useful[0]][0] if useful else None
+    branch["ids"] = [iid for iid in useful if pool[iid][0] == replaced]
+    if replaced:
+        name = (item_details.get(replaced) or {}).get("name", replaced)
+        branch["title"] = branch["title"].replace("(late)", f"(instead of {name})")

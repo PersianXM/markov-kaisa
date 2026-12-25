@@ -44,6 +44,11 @@ class TestInstaller(unittest.TestCase):
         self.assertEqual(self.sets(self.index.with_suffix(".json.bak")), ["mine"])
         self.assertEqual(self.sets(), ["mine", "m"])
 
+    def test_same_title_on_another_champion_is_kept(self):
+        installer.upsert_client_index(self.cfg, {"uid": "kaisa", "title": "Gem Hunter 53%"})
+        installer.upsert_client_index(self.cfg, {"uid": "jinx", "title": "Gem Hunter 53%"})
+        self.assertEqual(self.sets(), ["kaisa", "jinx"])
+
     def test_unreadable_index_is_never_overwritten(self):
         broken = '{"accountId": 7, "itemSets": [{"uid": "mi'
         self.write(broken)
