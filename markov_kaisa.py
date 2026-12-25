@@ -53,6 +53,7 @@ from markov.data import (
     fetch_champion_page,
     fetch_counters,
     fetch_itemsets,
+    fetch_past_itemsets,
     http_bytes,
     http_json,
     http_text,
@@ -109,7 +110,7 @@ from markov.engine import (
     late_utility,
     list_boot_candidates,
     list_late_items,
-    list_sixth_candidates,
+    list_presence_items,
     live_matchup_branches,
     load_blacklist,
     load_history,
@@ -120,7 +121,6 @@ from markov.engine import (
     most_common_extension,
     most_common_sixth,
     pick_late_item,
-    pick_sixth_legendary,
     pool_tiers_for,
     previous_calendar_entry,
     previous_patches,
@@ -153,7 +153,7 @@ def parse_args() -> argparse.Namespace:
         "--champion",
         "--champ",
         default=None,
-        help="Champion to build for (e.g. kaisa, tristana). Default is kaisa.",
+        help="Bottom-lane marksman to build for (e.g. kaisa, jinx, 'miss fortune'). Default is kaisa.",
     )
     parser.add_argument(
         "--pick-champion",
@@ -190,6 +190,11 @@ def parse_args() -> argparse.Namespace:
             "the most-played core. Installs nothing."
         ),
     )
+    parser.add_argument(
+        "--no-install",
+        action="store_true",
+        help="Score and write the output folder only. Leaves League and the history untouched.",
+    )
     return parser.parse_args()
 
 
@@ -198,9 +203,18 @@ def backtest_main(cfg: dict, count: int) -> int:
     try:
         items = load_items()
         cfg["patch"] = resolve_live_patch(cfg)
-        patches = list(reversed(previous_patches(cfg["patch"], max(count, 1)))) + [cfg["patch"]]
+        live = cfg["patch"]
+        count = max(count, 1)
+        older = list(reversed(previous_patches(live, count + int(cfg.get("carry_patches", 4)))))
+        patches = older[-count:] + [live]
+        warmup = older[:-count]
+
+        def fetch(patch_cfg: dict, tier: str, region: str) -> dict:
+            source = fetch_itemsets if patch_cfg["patch"] == live else fetch_past_itemsets
+            return source(patch_cfg, tier, region)
+
         print(f"Backtest on patches {' -> '.join(patches)}")
-        result = run_backtest(cfg, fetch_itemsets, patches)
+        result = run_backtest(cfg, fetch, patches, warmup)
         OUTPUT_DIR.mkdir(exist_ok=True)
         write_json(OUTPUT_DIR / "backtest.json", result)
         print_backtest(cfg, result, items)
@@ -212,8 +226,15 @@ def backtest_main(cfg: dict, count: int) -> int:
 
 def main() -> int:
     """Main execution flow for Markov item set generation."""
-    cfg = load_config()
     args = parse_args()
+    try:
+        cfg = load_config()
+        if args.champion:
+            cfg = apply_champion(cfg, args.champion)
+            print(f"Champion override from launcher: {cfg['champion_name']} ({cfg['champion']})")
+    except (ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     if args.pick_champion:
         chosen = pick_champion_menu(
@@ -237,12 +258,6 @@ def main() -> int:
         print("+".join(t.title() for t in pool))
         return 0
 
-    if args.champion:
-        cfg = apply_champion(cfg, args.champion)
-        print(f"Champion override from launcher: {cfg['champion_name']} ({cfg['champion']})")
-    else:
-        cfg = apply_champion(cfg)
-
     if args.tier:
         cfg["tier"] = args.tier
         print(f"Rank override from launcher: {args.tier}")
@@ -256,7 +271,7 @@ def main() -> int:
     try:
         items = load_items()
         item_details = load_item_details()
-        decision, silver, p0, p_avg, alpha = build_decision(cfg, items, item_details)
+        decision, silver, p0, p_avg, alpha, evidence = build_decision(cfg, items, item_details)
 
         today = date.today().isoformat()
         selection = {
@@ -281,11 +296,11 @@ def main() -> int:
         previous = previous_calendar_entry(history, today, cfg.get("tier"), champion=cfg["champion"])
         lam = float((decision.get("context") or {}).get("lambda") or cfg.get("lambda_risk", 0.55))
         validation = validate_against_previous(
-            previous, silver, p0, p_avg, alpha, cfg, selection, lam
+            previous, silver, p0, p_avg, alpha, cfg, selection, lam, evidence
         )
         decision["validation"] = validation
 
-        bl = update_blacklist(
+        bl = None if args.no_install else update_blacklist(
             history
             + [
                 {
@@ -341,7 +356,11 @@ def main() -> int:
             write_json(OUTPUT_DIR / filename, gem_set)
             gem_itemsets.append((gem_set, filename))
 
-        append_history(snapshot)
+        if args.no_install:
+            print_summary(cfg, decision, None, None)
+            return 0
+
+        # History records what was really installed, so it is written last.
         dest, index_path = install_itemset(cfg, itemset)
         for gem_set, filename in gem_itemsets:
             _gem_dest, index_path = install_itemset(cfg, gem_set, filename=filename)
@@ -350,6 +369,7 @@ def main() -> int:
         used_uids = {row[0]["uid"] for row in gem_itemsets}
         stale_gem_uids = {gem_uid(slot, champ_slug) for slot in (1, 2)} - used_uids
         drop_itemsets(cfg, stale_gem_uids)
+        append_history(snapshot)
 
         print_summary(cfg, decision, dest, index_path)
         return 0

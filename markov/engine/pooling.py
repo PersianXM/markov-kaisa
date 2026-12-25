@@ -10,7 +10,11 @@ rank on a common baseline or precision-weighting changed the result by <1%.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Iterable
+
+# Polite ceiling for simultaneous Lolalytics requests.
+FETCH_WORKERS = 4
 
 RANK_LADDER = (
     "iron",
@@ -54,6 +58,21 @@ def pool_tiers_for(tier: str, span: int = 1, exclude: Iterable[str] = ()) -> lis
     return out
 
 
+def shares_games(tiers: Iterable[str], other: str) -> bool:
+    """True when the ``other`` filter would count games the pooled ranks already hold."""
+    floors = dict(PLUS_TIERS)
+    name = (other or "").lower()
+
+    def ranks_of(tier: str) -> set[str]:
+        if tier == "all":
+            return set(RANK_LADDER)
+        if tier in floors:
+            return set(RANK_LADDER[RANK_LADDER.index(floors[tier]) :])
+        return {tier}
+
+    return any(ranks_of(tier) & ranks_of(name) for tier in tiers)
+
+
 def merge_itemsets(samples: Iterable[dict]) -> dict:
     """Sums games and wins per path across Lolalytics item-set payloads."""
     merged: dict[str, dict[str, list[float]]] = {}
@@ -82,16 +101,44 @@ def fetch_pooled(
 
     The chosen rank (``tiers[0]``) must load; a neighbour that fails is skipped.
     """
-    own = fetch(cfg, tiers[0], region)
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        jobs = [pool.submit(fetch, cfg, tier, region) for tier in tiers]
+    own = jobs[0].result()
     samples = [own]
     used = [tiers[0]]
-    for tier in tiers[1:]:
+    for tier, job in zip(tiers[1:], jobs[1:]):
         try:
-            samples.append(fetch(cfg, tier, region))
+            samples.append(job.result())
             used.append(tier)
         except Exception as exc:  # noqa: BLE001 - a missing neighbour only thins the pool
             print(f"  {tier.title()} unavailable ({exc}); pooling without it.")
     return (merge_itemsets(samples) if len(samples) > 1 else own), own, used
+
+
+def fetch_earlier(
+    cfg: dict,
+    fetch: Callable[[dict, str, str], dict],
+    tiers: list[str],
+    region: str,
+    patches: list[str],
+) -> list[tuple[str, dict]]:
+    """Pools the same ranks on earlier patches. Returns (patch, merged sample) in the given order.
+
+    A patch where the chosen rank is missing is left out: carrying less evidence only
+    makes the scores more cautious.
+    """
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        jobs = {
+            patch: [pool.submit(fetch, {**cfg, "patch": patch}, tier, region) for tier in tiers]
+            for patch in patches
+        }
+    out: list[tuple[str, dict]] = []
+    for patch, row in jobs.items():
+        if row[0].exception():
+            print(f"  patch {patch} unavailable ({row[0].exception()}); carrying evidence without it.")
+            continue
+        out.append((patch, merge_itemsets(job.result() for job in row if not job.exception())))
+    return out
 
 
 def disjoint_plus_tier(tiers: Iterable[str], configured: str) -> tuple[str, bool]:

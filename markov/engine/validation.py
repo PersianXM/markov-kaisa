@@ -13,7 +13,8 @@ from markov.engine.math_utils import compact_score, score_path
 # definition are never compared with today's numbers.
 # 2: U is the advantage over the pooled winrate of the same build depth.
 # 3: the scored sample is pooled over neighbouring ranks.
-SCORE_VERSION = 3
+# 4: paths are shrunk toward earlier patches and the higher rank, not toward zero.
+SCORE_VERSION = 4
 
 
 def load_history() -> list[dict]:
@@ -25,7 +26,13 @@ def load_history() -> list[dict]:
         line = line.strip()
         if not line:
             continue
-        rows.append(json.loads(line))
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            # A run that was killed mid-write leaves a torn line; the rest is still good.
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
     return rows
 
 
@@ -111,6 +118,7 @@ def rescore_selection(
     alpha: float,
     cfg: dict,
     lam: float = 0.55,
+    evidence=None,
 ) -> dict:
     """Rescores a previous day's selected paths against current data.
 
@@ -129,7 +137,7 @@ def rescore_selection(
             continue
         agg = actually_built(silver, depth)
         base = depth_baseline(agg, fallback=p_avg)
-        out[label] = score_path(agg, path, base, base, alpha, cfg[floor_key], lam)
+        out[label] = score_path(agg, path, base, base, alpha, cfg[floor_key], lam, evidence)
     return out
 
 
@@ -142,6 +150,7 @@ def validate_against_previous(
     cfg: dict,
     today_selection: dict,
     lam: float = 0.55,
+    evidence=None,
 ) -> dict:
     """Validates today's build against the previous day's snapshot."""
     if previous is None:
@@ -161,7 +170,7 @@ def validate_against_previous(
 
     prev_sel = previous.get("selection") or {}
     prev_scores = previous.get("scores") or {}
-    today_scores = rescore_selection(prev_sel, silver, p0, p_avg, alpha, cfg, lam)
+    today_scores = rescore_selection(prev_sel, silver, p0, p_avg, alpha, cfg, lam, evidence)
     checks = [
         compare_metric("item1", prev_scores.get("item1"), today_scores.get("item1")),
         compare_metric("pair", prev_scores.get("pair"), today_scores.get("pair")),
@@ -210,12 +219,23 @@ def save_blacklist(data: dict) -> None:
     )
 
 
-def active_blacklist(today: str) -> set[str]:
-    """Returns the set of currently blacklisted core paths."""
+def active_blacklist(
+    today: str,
+    tier: str | None = None,
+    champion: str | None = None,
+) -> set[str]:
+    """Returns the currently blacklisted cores of this rank and champion.
+
+    Entries written before ranks and champions were recorded apply everywhere.
+    """
     banned: set[str] = set()
     for row in load_blacklist().get("cores") or []:
         core = row.get("core")
         until = row.get("until")
+        if tier and row.get("tier", tier) != tier:
+            continue
+        if champion and row.get("champion", champion) != champion:
+            continue
         if core and until and until > today:
             banned.add(core)
     return banned
@@ -249,9 +269,17 @@ def update_blacklist(
     core = cores[0]
     until = (date.fromisoformat(today) + timedelta(days=days)).isoformat()
     data = load_blacklist()
-    others = [row for row in data.get("cores") or [] if row.get("core") != core]
+    champion = cfg.get("champion", "kaisa")
+    others = [
+        row
+        for row in data.get("cores") or []
+        if (row.get("core"), row.get("tier", tier), row.get("champion", champion))
+        != (core, tier, champion)
+    ]
     entry = {
         "core": core,
+        "tier": tier,
+        "champion": champion,
         "from": today,
         "until": until,
         "reason": f"{streak_n} consecutive faded validations",

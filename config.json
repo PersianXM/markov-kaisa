@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "build_title": "Markov Kai'Sa",
   "champion": "kaisa",
   "champion_id": 145,
@@ -8,6 +8,10 @@
   "region": "euw",
   "pool_region": "all",
   "pool_tier_span": 1,
+  "carry_patches": 4,
+  "carry_drift": 0.006,
+  "carry_rank_gap": 0.01,
+  "min_patch_games": 2000,
   "prior_tier": "emerald",
   "prior_region": "all",
   "fallback_prior_region": "all",

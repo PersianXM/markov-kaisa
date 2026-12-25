@@ -5,7 +5,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from markov.config import normalize_champion
+from markov.config import SUPPORTED_CHAMPIONS, normalize_champion
+
+# Rows of the champion menu shown at once; the list scrolls inside the launcher window.
+MENU_ROWS = 14
 
 LOLALYTICS_TIERS = (
     "iron",
@@ -40,35 +43,33 @@ def prior_for_tier(tier: str) -> tuple[str, str]:
 
 def pick_champion_menu(default: str = "kaisa", out_path: Path | None = None) -> str | None:
     """Interactive up/down champion picker for the Windows launcher."""
-    champions = ["kaisa", "tristana"]
+    champions = list(SUPPORTED_CHAMPIONS)
     normalized = normalize_champion(default)
-    try:
-        idx = champions.index(normalized)
-    except ValueError:
-        idx = 0
+    idx = champions.index(normalized)
+    rows = min(MENU_ROWS, len(champions))
 
-    labels = {
-        "kaisa": "Kai'Sa  (default)",
-        "tristana": "Tristana",
-    }
+    labels = {slug: meta["name"] for slug, meta in SUPPORTED_CHAMPIONS.items()}
+    labels[normalized] += "  (default)"
     coral_bg = "\033[48;2;232;90;60m"
     ink = "\033[38;2;26;26;26m"
     coral = "\033[38;2;232;90;60m"
     dim = "\033[38;2;120;112;100m"
     reset = "\033[0m"
     header = "  Up / Down  =  move     Enter  =  pick     Esc  =  cancel"
-    menu_lines = 4 + len(champions)
+    menu_lines = 5 + rows
     stream = sys.stdout
 
     def draw() -> None:
         stream.write(f"\n{coral}  pick a champion brick{reset}\n")
         stream.write(f"{dim}{header}{reset}\n\n")
-        for i, c in enumerate(champions):
-            name = f"{labels.get(c, c):<22}"
+        top = min(max(idx - rows // 2, 0), len(champions) - rows)
+        for i in range(top, top + rows):
+            name = f"{labels[champions[i]]:<24}"
             if i == idx:
                 stream.write(f"  {coral_bg}{ink}  #  {name}{reset}\n")
             else:
                 stream.write(f"  {dim}  .  {name}{reset}\n")
+        stream.write(f"  {dim}     {idx + 1:>2} of {len(champions)}{reset}\n")
         stream.flush()
 
     def commit(chosen: str | None) -> str | None:

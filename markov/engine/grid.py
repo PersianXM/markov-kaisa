@@ -23,6 +23,7 @@ def compute_hyper_grid(
     p_avg: float,
     cfg: dict,
     total_n: float | None = None,
+    evidence=None,
 ) -> dict:
     """Evaluates the top core across a grid of (alpha, lambda) hyperparameters.
 
@@ -32,7 +33,7 @@ def compute_hyper_grid(
     cores = actually_built(silver, 3)
     out = {}
     for alpha, lam in HYPER_GRID:
-        rows = rank_paths(cores, p0, p_avg, alpha, cfg["n_min_core"], lam)
+        rows = rank_paths(cores, p0, p_avg, alpha, cfg["n_min_core"], lam, evidence)
         if total_n:
             rows = apply_share_floor(
                 rows, total_n, float(cfg.get("min_pick_share_core", 0.01))

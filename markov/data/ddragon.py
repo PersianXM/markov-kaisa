@@ -133,7 +133,7 @@ def load_champions() -> dict[int, str]:
         return _CHAMPIONS_CACHE
 
     cached = read_cache("cache_champions.json")
-    if cached and isinstance(cached, dict):
+    if cached and isinstance(cached, dict) and cache_is_fresh("cache_champions.json"):
         _CHAMPIONS_CACHE = {int(k): str(v) for k, v in cached.items()}
         return _CHAMPIONS_CACHE
 
@@ -155,7 +155,33 @@ def load_champions() -> dict[int, str]:
                 continue
     except Exception:
         pass
+    if cached and isinstance(cached, dict):
+        _CHAMPIONS_CACHE = {int(k): str(v) for k, v in cached.items()}
+        return _CHAMPIONS_CACHE
     return {145: "Kai'Sa", 18: "Tristana"}
+
+
+def load_champion_classes() -> dict[int, list[str]]:
+    """Loads Riot's class tags (Mage, Tank, Marksman, ...) per champion ID, cached for a week.
+
+    Returns an empty dict when neither Data Dragon nor a cached copy is available.
+    """
+    name = "cache_champion_classes.json"
+    cached = read_cache(name)
+    if not (cached and cache_is_fresh(name)):
+        try:
+            version = http_json(
+                "https://ddragon.leagueoflegends.com/api/versions.json", timeout=DDRAGON_TIMEOUT
+            )[0]
+            data = http_json(
+                f"https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion.json",
+                timeout=20,
+            )["data"]
+            cached = {str(row["key"]): row.get("tags") or [] for row in data.values()}
+            write_cache(name, cached)
+        except Exception:
+            pass
+    return {int(k): list(v) for k, v in (cached or {}).items()}
 
 
 def item_name(items: dict[int, str], item_id: str | int) -> str:
@@ -171,7 +197,18 @@ def path_name(items: dict[int, str], path: str) -> str:
     return " -> ".join(item_name(items, p) for p in path.split("_"))
 
 
+# Several boots do not have "boots" in their name (Plated Steelcaps, Swiftmarch, ...).
+BOOT_IDS = frozenset(
+    {
+        "1001", "2422", "3005", "3006", "3008", "3009", "3010", "3013", "3020", "3047",
+        "3111", "3117", "3158", "3168", "3170", "3171", "3172", "3173", "3174", "3175", "3176",
+    }
+)
+
+
 def is_boots(items: dict[int, str], item_id: str | int) -> bool:
     """Checks whether an item ID corresponds to boots."""
+    if str(item_id) in BOOT_IDS:
+        return True
     name = item_name(items, item_id).lower()
     return any(key in name for key in ("boot", "greaves", "treads", "gluttonous", "shoes"))

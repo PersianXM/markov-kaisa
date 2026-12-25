@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from pathlib import Path
@@ -22,43 +23,78 @@ UA = {
     "Accept": "application/json,text/html,*/*",
 }
 
+def _marksman(name: str, champion_id: int, folder: str) -> dict:
+    """Champion metadata. ``folder`` is the Data Dragon key; Lolalytics uses it in lower case."""
+    return {
+        "slug": folder.lower(),
+        "name": name,
+        "id": champion_id,
+        "folder": folder,
+        "title": f"Markov {name}",
+        "lane": "bottom",
+        "evolution_type": "kaisa" if folder == "Kaisa" else None,
+    }
+
+
+# Kai'Sa and Tristana first, the rest alphabetically: this is the launcher's menu order.
 SUPPORTED_CHAMPIONS: dict[str, dict] = {
-    "kaisa": {
-        "slug": "kaisa",
-        "name": "Kai'Sa",
-        "id": 145,
-        "folder": "Kaisa",
-        "title": "Markov Kai'Sa",
-        "lane": "bottom",
-        "evolution_type": "kaisa",
-    },
-    "tristana": {
-        "slug": "tristana",
-        "name": "Tristana",
-        "id": 18,
-        "folder": "Tristana",
-        "title": "Markov Tristana",
-        "lane": "bottom",
-        "evolution_type": None,
-    },
+    row["slug"]: row
+    for row in (
+        _marksman("Kai'Sa", 145, "Kaisa"),
+        _marksman("Tristana", 18, "Tristana"),
+        _marksman("Aphelios", 523, "Aphelios"),
+        _marksman("Ashe", 22, "Ashe"),
+        _marksman("Caitlyn", 51, "Caitlyn"),
+        _marksman("Corki", 42, "Corki"),
+        _marksman("Draven", 119, "Draven"),
+        _marksman("Ezreal", 81, "Ezreal"),
+        _marksman("Jhin", 202, "Jhin"),
+        _marksman("Jinx", 222, "Jinx"),
+        _marksman("Kalista", 429, "Kalista"),
+        _marksman("Kog'Maw", 96, "KogMaw"),
+        _marksman("Lucian", 236, "Lucian"),
+        _marksman("Miss Fortune", 21, "MissFortune"),
+        _marksman("Samira", 360, "Samira"),
+        _marksman("Senna", 235, "Senna"),
+        _marksman("Sivir", 15, "Sivir"),
+        _marksman("Smolder", 901, "Smolder"),
+        _marksman("Twitch", 29, "Twitch"),
+        _marksman("Varus", 110, "Varus"),
+        _marksman("Vayne", 67, "Vayne"),
+        _marksman("Xayah", 498, "Xayah"),
+        _marksman("Yunara", 804, "Yunara"),
+        _marksman("Zeri", 221, "Zeri"),
+    )
 }
 
 CHAMPION_ALIASES: dict[str, str] = {
-    "kaisa": "kaisa",
-    "kai'sa": "kaisa",
+    **{slug: slug for slug in SUPPORTED_CHAMPIONS},
     "kais": "kaisa",
-    "tristana": "tristana",
     "tristina": "tristana",
     "trist": "tristana",
+    "mf": "missfortune",
+    "kog": "kogmaw",
+    "cait": "caitlyn",
+    "ez": "ezreal",
 }
 
 
 def normalize_champion(name: str | None) -> str:
-    """Normalizes a champion name input to a canonical slug."""
+    """Normalizes a champion name input to a canonical slug.
+
+    An unknown name is an error: quietly building for another champion would
+    install the wrong item set.
+    """
     if not name:
         return "kaisa"
     cleaned = re.sub(r"[^a-z0-9]", "", str(name).strip().lower())
-    return CHAMPION_ALIASES.get(cleaned, CHAMPION_ALIASES.get(str(name).strip().lower(), "kaisa"))
+    if cleaned in CHAMPION_ALIASES:
+        return CHAMPION_ALIASES[cleaned]
+    close = difflib.get_close_matches(cleaned, SUPPORTED_CHAMPIONS, n=1)
+    hint = f" Did you mean {close[0]}?" if close else ""
+    raise ValueError(
+        f"Unsupported champion '{name}'.{hint} Supported: {', '.join(SUPPORTED_CHAMPIONS)}"
+    )
 
 
 def detect_league_root(configured_path: Optional[str] = None) -> Path:
@@ -111,7 +147,7 @@ def detect_league_root(configured_path: Optional[str] = None) -> Path:
 def apply_champion(cfg: dict, champ_input: str | None = None) -> dict:
     """Applies champion metadata to the configuration dictionary."""
     slug = normalize_champion(champ_input or cfg.get("champion") or "kaisa")
-    meta = SUPPORTED_CHAMPIONS.get(slug, SUPPORTED_CHAMPIONS["kaisa"])
+    meta = SUPPORTED_CHAMPIONS[slug]
     cfg["champion"] = meta["slug"]
     cfg["champion_name"] = meta["name"]
     cfg["champion_id"] = meta["id"]

@@ -29,8 +29,8 @@ def cache_is_fresh(filename: str, max_age_days: float = 7.0) -> bool:
     return (time.time() - path.stat().st_mtime) <= max_age_days * 86400.0
 
 
-def write_cache(filename: str, data: Any) -> None:
+def write_cache(filename: str, data: Any, indent: int | None = 2) -> None:
     """Writes data to cache file."""
     path = OUTPUT_DIR / filename
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")

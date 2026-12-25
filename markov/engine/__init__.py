@@ -9,6 +9,8 @@ from markov.engine.aggregation import (
     scale_sample_floors,
 )
 from markov.engine.backtest import previous_patches, run_backtest
+from markov.engine.carryover import CarriedEvidence, build_evidence
+from markov.engine.compat import ItemCompatibility
 from markov.engine.evidence import choose_core, core_contenders, local_check
 from markov.engine.evolution import (
     calculate_item_stats,
@@ -51,9 +53,11 @@ from markov.engine.pipeline import build_decision
 from markov.engine.pooling import (
     RANK_LADDER,
     disjoint_plus_tier,
+    fetch_earlier,
     fetch_pooled,
     merge_itemsets,
     pool_tiers_for,
+    shares_games,
 )
 from markov.engine.stagewise import (
     CHAMP_TAGS,
@@ -65,12 +69,11 @@ from markov.engine.stagewise import (
     joint_finish,
     list_boot_candidates,
     list_late_items,
-    list_sixth_candidates,
+    list_presence_items,
     live_matchup_branches,
     most_common_extension,
     most_common_sixth,
     pick_late_item,
-    pick_sixth_legendary,
     rank_paths,
     short_champ_name,
 )

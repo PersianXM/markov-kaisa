@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,20 +23,55 @@ def league_client_running() -> bool:
         return False
 
 
+# Index files already backed up by this run. One run writes several sets; only the
+# state from before the first write is worth keeping.
+_BACKED_UP: set[Path] = set()
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Writes through a temporary file, so an interrupted run cannot truncate the original."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, path)
+
+
+def read_index(index_path: Path) -> dict:
+    """Reads the client's ItemSets.json, which also holds the player's own item sets.
+
+    An unreadable file is never treated as empty: writing over it would erase every
+    set the player made. The caller gets an error and the file stays as it is.
+    """
+    if not index_path.exists():
+        return {"accountId": 0, "itemSets": [], "timestamp": 0}
+    raw = index_path.read_bytes()
+    if not raw.strip():
+        return {"accountId": 0, "itemSets": [], "timestamp": 0}
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(data, dict) or not isinstance(data.get("itemSets") or [], list):
+            raise ValueError("unexpected structure")
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{index_path} could not be read ({exc}). It was left untouched so your own "
+            "item sets are not lost. Open and close League to let it rewrite the file, then run again."
+        ) from exc
+    return data
+
+
+def write_index(index_path: Path, data: dict) -> None:
+    """Stamps and writes the index, keeping one backup of how this run found it."""
+    if index_path.exists() and index_path not in _BACKED_UP:
+        index_path.with_suffix(".json.bak").write_bytes(index_path.read_bytes())
+    _BACKED_UP.add(index_path)
+    data["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)
+    write_atomic(index_path, json.dumps(data, separators=(",", ":"), ensure_ascii=False))
+
+
 def upsert_client_index(cfg: dict, itemset: dict) -> Path:
     """Inserts or updates an item set in the client's ItemSets.json index."""
     index_path = Path(cfg["itemsets_index"])
-    index_path.parent.mkdir(parents=True, exist_ok=True)
-    if index_path.exists():
-        try:
-            backup = index_path.with_suffix(".json.bak")
-            backup.write_bytes(index_path.read_bytes())
-            data = json.loads(index_path.read_text(encoding="utf-8"))
-        except Exception:
-            data = {"accountId": 0, "itemSets": [], "timestamp": 0}
-    else:
-        data = {"accountId": 0, "itemSets": [], "timestamp": 0}
-
+    data = read_index(index_path)
     sets = list(data.get("itemSets") or [])
     replaced = False
     for i, existing in enumerate(sets):
@@ -47,8 +83,7 @@ def upsert_client_index(cfg: dict, itemset: dict) -> Path:
         sets.append(itemset)
 
     data["itemSets"] = sets
-    data["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)
-    index_path.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    write_index(index_path, data)
     return index_path
 
 
@@ -91,7 +126,7 @@ def install_itemset(
     dest_dir = Path(cfg["itemset_dir"])
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / (filename or cfg["itemset_filename"])
-    dest.write_text(json.dumps(itemset, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    write_atomic(dest, json.dumps(itemset, separators=(",", ":"), ensure_ascii=False))
     stale = prune_stale_recommended(cfg, itemset, keep_name=dest.name)
     for path in stale:
         print(f"Removed leftover item set: {path}")
@@ -105,19 +140,12 @@ def drop_itemsets(cfg: dict, uids: set[str]) -> None:
         return
     index_path = Path(cfg["itemsets_index"])
     if index_path.exists():
-        try:
-            data = json.loads(index_path.read_text(encoding="utf-8"))
-            before = list(data.get("itemSets") or [])
-            kept = [row for row in before if row.get("uid") not in uids]
-            if len(kept) != len(before):
-                data["itemSets"] = kept
-                data["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)
-                index_path.write_text(
-                    json.dumps(data, separators=(",", ":"), ensure_ascii=False),
-                    encoding="utf-8",
-                )
-        except Exception:
-            pass
+        data = read_index(index_path)
+        before = list(data.get("itemSets") or [])
+        kept = [row for row in before if row.get("uid") not in uids]
+        if len(kept) != len(before):
+            data["itemSets"] = kept
+            write_index(index_path, data)
 
     dest_dir = Path(cfg["itemset_dir"])
     if not dest_dir.is_dir():

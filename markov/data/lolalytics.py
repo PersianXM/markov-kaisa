@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from typing import Any
 
+from markov.data.cache import cache_is_fresh, read_cache, write_cache
 from markov.data.ddragon import ddragon_patch, http_json, http_text
 
 START_ITEM_RE = re.compile(
@@ -38,8 +39,11 @@ RUNE_NAMES = {
 }
 
 
-def resolve_live_patch(cfg: dict) -> str:
-    """Read the patch Lolalytics is currently serving (not a hardcoded value)."""
+def resolve_live_patch(cfg: dict, html: str | None = None) -> str:
+    """Read the patch Lolalytics is currently serving (not a hardcoded value).
+
+    Pass the build page as ``html`` when it is already loaded.
+    """
     configured = str(cfg.get("patch", "auto")).strip().lower()
     if configured not in {"", "auto", "latest", "current"}:
         print(f"Using configured patch {configured}")
@@ -50,7 +54,7 @@ def resolve_live_patch(cfg: dict) -> str:
         f"?tier={cfg['tier']}&region={cfg['region']}&lane={cfg['lane']}"
     )
     try:
-        html = http_text(url, timeout=12, referer=url)
+        html = html or http_text(url, timeout=12, referer=url)
         match = re.search(
             rf"{cfg['champion']}_[^\"]*?_(\d+\.\d+)(?:_|\")",
             html,
@@ -83,7 +87,30 @@ def fetch_itemsets(cfg: dict, tier: str, region: str) -> dict:
     return raw["itemSets"]
 
 
-def fetch_baseline(cfg: dict) -> tuple[float, float]:
+def fetch_past_itemsets(cfg: dict, tier: str, region: str) -> dict:
+    """``fetch_itemsets`` for a patch that is no longer live, kept on disk.
+
+    A finished patch stops changing, so it is downloaded once. The copy is renewed
+    after three weeks in case it was taken while the last games were still coming in.
+    """
+    name = (
+        f"samples/{cfg['champion']}_{cfg['lane']}_{cfg['patch']}_"
+        f"{tier}_{region}_{cfg['queue']}.json"
+    )
+    cached = read_cache(name)
+    if cached and cache_is_fresh(name, 21.0):
+        return cached
+    try:
+        fresh = fetch_itemsets(cfg, tier, region)
+    except Exception:
+        if cached:
+            return cached
+        raise
+    write_cache(name, fresh, indent=None)
+    return fresh
+
+
+def fetch_baseline(cfg: dict, html: str | None = None) -> tuple[float, float]:
     """Scrapes the champion's baseline winrate and average tier winrate."""
     url = (
         f"https://lolalytics.com/lol/{cfg['champion']}/build/"
@@ -93,7 +120,7 @@ def fetch_baseline(cfg: dict) -> tuple[float, float]:
     p0 = 0.50
     p_avg = 0.50
     try:
-        html = http_text(url, timeout=12, referer=url)
+        html = html or http_text(url, timeout=12, referer=url)
         m = re.search(r"has a (\d+\.\d+)% win rate", html)
         if m:
             p0 = float(m.group(1)) / 100.0

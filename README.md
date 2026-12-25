@@ -6,8 +6,8 @@
 
 **Live Lolalytics in. A 7-slot item set out. Maximize $U$, not raw winrate.**
 
-[![version](https://img.shields.io/badge/version-2.0.0-E85A3C?style=flat-square&labelColor=1A1A1A)](https://github.com/PersianXM/markov-kaisa/releases)
-[![multi champion](https://img.shields.io/badge/champions-Kai'Sa%20·%20Tristana-E85A3C?style=flat-square&labelColor=1A1A1A)](RUN.bat)
+[![version](https://img.shields.io/badge/version-2.1.0-E85A3C?style=flat-square&labelColor=1A1A1A)](https://github.com/PersianXM/markov-kaisa/releases)
+[![multi champion](https://img.shields.io/badge/champions-24%20marksmen-E85A3C?style=flat-square&labelColor=1A1A1A)](RUN.bat)
 [![any rank](https://img.shields.io/badge/rank-any%20tier-E85A3C?style=flat-square&labelColor=1A1A1A)](RUN.bat)
 [![live patch](https://img.shields.io/badge/patch-live-1A1A1A?style=flat-square&labelColor=E85A3C)](https://lolalytics.com/lol/kaisa/build/)
 [![python](https://img.shields.io/badge/runtime-python%203-2C4A4A?style=flat-square&labelColor=1A1A1A)](markov_kaisa.py)
@@ -29,10 +29,7 @@ Markov Kai'Sa is a one-key generator for League of Legends item sets. It reads l
 
 **Supported champions:**
 
-| Champion | Slug | Lane |
-| :--- | :--- | :--- |
-| Kai'Sa | `kaisa` | Bottom |
-| Tristana | `tristana` | Bottom |
+24 bottom-lane marksmen: Kai'Sa, Tristana, Aphelios, Ashe, Caitlyn, Corki, Draven, Ezreal, Jhin, Jinx, Kalista, Kog'Maw, Lucian, Miss Fortune, Samira, Senna, Sivir, Smolder, Twitch, Varus, Vayne, Xayah, Yunara and Zeri. The evolution tracker is Kai'Sa only.
 
 The launcher lets you pick your champion with arrow keys before every run. Your rank comes from `tier` in `config.json`.
 
@@ -78,7 +75,7 @@ Yesterday's core is rescored on today's sample. <code>--backtest</code> scores p
 <td width="33%" valign="top">
 <img src="docs/assets/icon-prior.png" alt="two-layer prior bricks" width="40"><br>
 <strong>RANK + PRIOR</strong><br>
-Your rank and its neighbours, pooled over all regions, are the likelihood. A higher rank lends only its <em>advantage</em> as the late-item prior.
+Your rank and its neighbours are the likelihood. The last four patches and a higher rank lend their <em>advantages</em> as the prior.
 </td>
 </tr>
 <tr>
@@ -90,7 +87,7 @@ Underpicked cores that beat the baseline in your rank <em>and</em> in higher ran
 <td width="33%" valign="top">
 <img src="docs/assets/icon-rank.png" alt="champion pick bricks" width="40"><br>
 <strong>MULTI CHAMPION</strong><br>
-Pick Kai'Sa or Tristana in the launcher. Each champion gets its own history and item sets.
+Pick any of 24 marksmen in the launcher. Each champion gets its own history and item sets.
 </td>
 <td width="33%" valign="top">
 <img src="docs/assets/icon-live.png" alt="counter bricks" width="40"><br>
@@ -139,8 +136,8 @@ League install path is in `config.json` (`league_root`). Default points at `G:\R
 
 1. Run `RUN.bat`.
 2. **Up / Down** to pick a champion. **Enter** confirms. **Esc** cancels.
-3. Wait for the fetch + score pass.
-4. Fully close League, then reopen it.
+3. Wait for the fetch + score pass. The first run per champion also downloads four earlier patches.
+4. Fully close League, then reopen it. Your own item sets are kept; `ItemSets.json.bak` holds the file as it was before the run.
 5. Select your champion. Open **Item Sets**. Use **Markov \<Champion\>**.
 
 The launcher does not ask for a rank. To change it, edit `tier` in `config.json`.
@@ -179,12 +176,13 @@ python markov_kaisa.py --champion kaisa --tier silver --backtest 5
 
 | Flag | Effect |
 | :--- | :--- |
-| `--champion`, `--champ` | Champion to build for (`kaisa`, `tristana`) |
+| `--champion`, `--champ` | Champion to build for (`kaisa`, `jinx`, `"miss fortune"`, ...). An unknown name is an error |
 | `--pick-champion`, `--pick-champ` | Interactive champion picker menu |
 | `--tier` | Lolalytics rank filter (`iron` … `challenger`, `platinum_plus`, `all`) |
 | `--pick-tier` | Interactive rank picker menu |
 | `--print-pool` | Print the ranks pooled into the scored sample for `--tier`, then exit |
 | `--backtest [N]` | Patch-to-patch backtest over the last `N` patches (default 4). Installs nothing |
+| `--no-install` | Score and write `output/` only. Leaves League and the history untouched |
 
 ### Output files
 
@@ -196,6 +194,7 @@ python markov_kaisa.py --champion kaisa --tier silver --backtest 5
 | `output/RIOT_ItemSet_GemHunter_1.json` | Gem Hunter slot 1 |
 | `output/RIOT_ItemSet_GemHunter_2.json` | Gem Hunter slot 2 |
 | `output/backtest.json` | Last `--backtest` result |
+| `output/samples/` | Finished patches, downloaded once |
 | `history/daily.jsonl` | Validation snapshots |
 | `Config\Champions\<Champ>\Recommended\` | Client item sets |
 | `Config\ItemSets.json` | Client item set index |
@@ -212,6 +211,10 @@ Edit `config.json` for paths and floors. Champion and rank do **not** belong the
 | `region` | Your server. Used only as a consistency check | `euw` |
 | `pool_region` | Region filter of the scored sample | `all` |
 | `pool_tier_span` | Neighbouring ranks pooled on each side of yours (`0` = your rank only) | `1` |
+| `carry_patches` | Earlier patches whose evidence is carried forward (`0` = off) | `4` |
+| `carry_drift` | How far a build's true advantage moves between patches (winrate, 1 sd) | `0.006` |
+| `carry_rank_gap` | Extra noise put on the higher rank's evidence (winrate, 1 sd) | `0.01` |
+| `min_patch_games` | Below this many games on a new patch, the previous patch is scored | `2000` |
 | `alpha_rank` | Empirical Bayes shrinkage strength (fixed, not tuned on U) | `800` |
 | `lambda_risk` | CI penalty weight (fixed, not tuned on U) | `0.55` |
 | `tie_confidence` | P(top core is better) needed before a core stops counting as tied | `0.90` |
@@ -286,7 +289,7 @@ $\alpha$ and $\lambda$ are fixed in `config.json`. $U$ always grows as either on
 | What do I score? | Your rank **and its neighbours**, **all regions** | Region does not change which builds win (Silver EUW vs Silver KR core advantages differ by noise only), adjacent ranks agree, and one rank in one region is too thin: a 1pp gap needs about 40k games per build |
 | Does my rank disagree? | Your rank alone, all regions | Shown as a consistency check next to the pick |
 | Does my server disagree? | Your rank, your region | Shown as a second consistency check |
-| Prior for late items | A higher rank, all regions | Only its advantage over its own baseline is transferred; never part of the pool |
+| Prior | The last 4 patches of the same pool, and a higher rank | Only advantages over their own baselines are transferred; a higher rank that overlaps the pool is not used |
 | Gem replication | The lowest `*_plus` filter above the pool | Shares no games with the scored sample |
 
 **Why neighbours.** Rank does change some answers (Silver and Platinum+ partly disagree), so the pool stops at the adjacent ranks. Between adjacent ranks the spread of a core's advantage is 0 to 0.5 winrate points, far below the sampling noise of one rank. Measured on Kai'Sa over patches 16.17 to 16.22, predicting next-patch **Silver-alone** advantages from Bronze+Silver+Gold instead of Silver cut the squared error by 30% for cores, 22% for fourth items and 12% for fifth items. Plain sums are used; re-centring each rank or precision-weighting changed that by under 1%. `pool_tier_span: 2` (adds Platinum for Silver) measured 35% / 29% / 22%, at the price of leaning on ranks that play differently.
@@ -338,17 +341,32 @@ $$
 U_{\mathrm{joint}} = \tfrac12 U_{45} + \tfrac14 U_{\mathrm{boots}} + \tfrac14 U_{6}
 $$
 
-### Hierarchical prior
+### Carried evidence
 
-Late items borrow from a higher rank. Higher ranks win more with every build, so only the prior's **advantage over its own baseline** is transferred, re-centred on your rank's baseline:
+A new patch rarely changes which builds win, so starting from zero every two weeks wastes most of what is known. Each path's true advantage $a$ is tracked with a one-dimensional Kalman filter instead:
 
 $$
-c = b_{\mathrm{rank}} + \left(\tilde p_{\mathrm{prior}} - b_{\mathrm{prior}}\right)
+a_0 \sim N\!\left(0,\ \tfrac{b(1-b)}{\alpha}\right)
 \qquad
-\tilde p_{\mathrm{hier}}
-=
-\frac{W_{\mathrm{rank}} + \alpha_{\mathrm{loc}}\, c}{n_{\mathrm{rank}} + \alpha_{\mathrm{loc}}}
+\hat a_k \sim N\!\left(a_k,\ \tfrac{b(1-b)}{n_k}\right)
+\qquad
+a_{k+1} = \sqrt{\rho}\,a_k + \varepsilon
 $$
+
+Earlier patches are measurements $\hat a_k$, the advantage drifts by `carry_drift` between them, and the higher rank adds one more measurement with `carry_rank_gap` of extra noise. The filter's mean and variance become the shrinkage target and the effective $\alpha$ of the formula above. With no history this is exactly the plain formula. If this patch contradicts the past by more than 3.5 standard deviations (an item was reworked), the past is dropped for that path.
+
+**Does it help?** Measured in winrate points on games the model had not seen: a patch was split at random, a share of the rank band was used for scoring, and the pick was judged on the rest of Silver (patches 16.19 to 16.24).
+
+| Share of the patch seen | Path forecast error, before → after | Advantage of the picked core, before → after | Gain (± 1 s.e., 6 patches) |
+| :--- | :---: | :---: | :---: |
+| Kai'Sa 5% | 1.30 → 0.0 | +1.85 → +2.33 | +0.48 ± 0.25 |
+| Kai'Sa 20% | 0.64 → 0.0 | +2.22 → +2.61 | +0.39 ± 0.21 |
+| Kai'Sa 60% | 0.02 → 0.0 | +2.28 → +2.59 | +0.30 ± 0.16 |
+| Tristana 5% | 3.12 → 0.0 | +2.43 → +2.58 | +0.15 ± 0.10 |
+| Tristana 20% | 1.37 → 0.0 | +2.57 → +2.62 | +0.05 ± 0.05 |
+| Tristana 60% | 0.00 → 0.0 | +2.57 → +2.57 | 0.00 |
+
+Error is squared winrate points over all 3 to 5 item paths, with sampling noise subtracted; 0.0 means what is left cannot be told from noise. The forecast gain is large and holds for both champions. The gain in the picked core points the same way but is within about two standard errors, so read it as likely, not proven. The noise levels came from a coarse grid on these same patches; neighbouring values score nearly the same. On a complete patch the core was already right: in `--backtest 4` carried evidence changed no Kai'Sa or Tristana pick.
 
 | Your rank | Prior rank |
 | :--- | :--- |
@@ -361,15 +379,15 @@ $$
 
 ## Decision protocol
 
-The 7-step pipeline runs every time you launch:
+The 8-step pipeline runs every time you launch:
 
 ```text
-Step 1  ─  Resolve live patch from Lolalytics HTML
-Step 2  ─  Fetch Actually-Built item sets (rank + neighbours over all regions, your region, prior)
+Step 1  ─  Resolve live patch (score the previous one while the new one is nearly empty)
+Step 2  ─  Fetch Actually-Built item sets (rank + neighbours, your region, higher rank, last 4 patches)
 Step 3  ─  Compute per-depth baselines b_t; scale sample floors if early patch
 Step 4  ─  Fixed α, λ; grid reported as a sensitivity check
-Step 5  ─  Core by U on depth-3 evidence, tie tier, keep a tied previous default
-Step 6  ─  Joint(boots, 4, 5, 6) for that core, against sibling baselines
+Step 5  ─  Core by U on depth-3 and carried evidence, tie tier, keep a tied previous default
+Step 6  ─  Joint(boots, 4, 5, 6) for that core; items that exclude each other never meet
 Step 7  ─  Gem Hunter: underpicked cores that replicate in rank and in higher ranks
 Step 8  ─  Daily validation: rescore yesterday's core on today's data
 ```
@@ -387,7 +405,7 @@ Three consecutive `faded` verdicts trigger a **core blacklist** (default 7 days)
 
 ### Backtest
 
-Daily validation reuses the same patch's growing sample, so it cannot tell skill from luck. `--backtest N` freezes the pick on each of the last `N` patches, made on the pooled sample, and scores it on the **next** patch in **your rank alone** against the most-played core. It reports the pooled out-of-sample edge in winrate points with its interval. If that interval sits on zero, the model is not beating "build what everyone builds".
+Daily validation reuses the same patch's growing sample, so it cannot tell skill from luck. `--backtest N` freezes the pick on each of the last `N` patches, made on the pooled sample, and scores it on the **next** patch in **your rank alone** against the most-played core. It reports the pooled out-of-sample edge in winrate points with its interval. If that interval sits on zero, the model is not beating "build what everyone builds". It also reports the edge over scoring each patch alone, and how far off the forecasts were with and without carried evidence.
 
 <p align="center"><sub>■ ■  ■ ■</sub></p>
 
@@ -399,7 +417,7 @@ Daily validation reuses the same patch's growing sample, so it cannot tell skill
 | Buy order | Default 7-slot path |
 | Late swaps | Replace items 4–6 only |
 | Vs live weak matchups | Late swaps for hardest current counters |
-| Vs tanks / burst / AP | Archetype late swaps if draft is mixed |
+| Vs tanks / burst / AP | Late swaps that players of this core really finish, best first |
 | Wards | Control + sweeper |
 | **Markov \<Champion\>** | The U-max path. Default. |
 | **Gem Hunter 53%** | Up to two underpicked cores that replicated, titled by the core's winrate in your rank. Same start/runes, own buy order. |
@@ -422,7 +440,7 @@ markov-kaisa/
 ├── markov/                 modular Python package
 │   ├── config.py           auto-detects League root & loads config
 │   ├── data/               DDragon & Lolalytics APIs + caching
-│   ├── engine/             Bayesian math, rank pooling, evidence tiers, backtest, evolutions, Gem Hunter
+│   ├── engine/             Bayesian math, rank pooling, carried evidence, item conflicts, evidence tiers, backtest, evolutions, Gem Hunter
 │   ├── client/             ItemSet JSON builder & client index installer
 │   └── cli/                interactive menus & colored summary printer
 ├── tests/                  automated test suite (unit tests)
@@ -433,6 +451,7 @@ markov-kaisa/
     ├── decision.json       full decision payload with evolutions & gold
     ├── validation.json     daily check results (gitignored)
     ├── RIOT_ItemSet_*.json item set files with component blocks (gitignored)
+    ├── samples/            finished patches, downloaded once
     ├── cache_items.json    DDragon item name cache
     ├── cache_champions.json DDragon champion cache
     ├── selected_champion.txt launcher state
@@ -464,7 +483,7 @@ No extra pip packages for the generator. Stdlib only (`http.client`, `json`, `ma
 [■] daily holdout
 [■] live counter late-item branches
 [■] gem hunter (two extra item sets)
-[■] multi-champion support (Kai'Sa + Tristana)
+[■] multi-champion support (24 marksmen)
 [■] champion picker menu
 [■] early-patch sample floor scaling
 [■] core blacklist on consecutive fades
@@ -480,11 +499,12 @@ No extra pip packages for the generator. Stdlib only (`http.client`, `json`, `ma
 [■] gem replication in the player's own rank
 [■] patch-to-patch backtest
 [■] pool neighbouring ranks, with a rank-alone consistency check
+[■] evidence carried over from earlier patches
+[■] counter swaps ranked by data, no conflicting items
 [ ] tie tiers for late items (4–6 still switch between near-equal options)
-[ ] matchup-specific late items from data instead of fixed tables
+[ ] matchup-specific winrates for late items (purpose groups are still a fixed list)
 [ ] support synergy branches
 [ ] true 7-slot likelihood if Lolalytics adds itemSet6
-[ ] more champions (Jinx, Vayne, …)
 ```
 
 This remains an **under-model estimator**, not a causal proof of the best build. Baselines, replication and the backtest remove noise and survivorship; they do not remove selection, since the players who choose a build differ from those who do not.

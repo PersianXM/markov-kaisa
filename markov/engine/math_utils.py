@@ -124,12 +124,20 @@ def score_path(
     alpha: float,
     n_min: float,
     lam: float = 0.55,
+    evidence=None,
+    prefix: str | None = None,
 ) -> dict | None:
-    """Looks up and scores a specific path in an aggregated dict."""
+    """Looks up and scores a specific path in an aggregated dict.
+
+    With ``evidence`` (a ``CarriedEvidence``) the path is shrunk toward what earlier
+    patches and the higher rank measured instead of toward ``p0``.
+    """
     found = lookup(agg, path)
     if not found:
         return None
     games, wins = found
+    if evidence is not None:
+        p0, alpha = evidence.path_prior(path, p_avg, alpha, found, prefix)
     return score(wins, games, p0, p_avg, alpha, n_min, lam)
 
 

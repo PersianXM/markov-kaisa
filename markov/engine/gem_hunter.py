@@ -345,6 +345,8 @@ def hunt_gem_paths(
     total_n: float,
     weak_rows: list[dict],
     item_details: dict[str, dict] | None = None,
+    compat=None,
+    classes: dict[int, list[str]] | None = None,
 ) -> list[dict]:
     """Main Gem Hunter pipeline: finds and builds two underpicked alternative item sets."""
     lam_gem = lam * float(cfg.get("gem_lambda_scale", 0.65))
@@ -389,7 +391,8 @@ def hunt_gem_paths(
             f"p={scored['conf_prior']:.2f}"
         )
         finished = joint_finish(
-            items, silver, gem_sets, path, pair, p0, p_avg, alpha_gem, lam_gem, cfg
+            items, silver, gem_sets, path, pair, p0, p_avg, alpha_gem, lam_gem, cfg,
+            compat=compat,
         )
         buy_ids, _situ = buy_plan(path, finished)
         branches, _weak = live_matchup_branches(
@@ -399,6 +402,8 @@ def hunt_gem_paths(
             payload=counter_payload,
             item_details=item_details,
             core_ids=path.split("_"),
+            ranked=finished["counter_pool"] or None,
+            classes=classes,
         )
         title = gem_set_title(float(scored.get("wr") or 0.0), used_titles)
         used_titles.add(title)

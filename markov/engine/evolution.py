@@ -196,22 +196,39 @@ def get_adaptive_counter_items(
     profile: str,
     chosen_ids: set[str],
     item_details: dict[str, dict],
+    ranked: list[str] | None = None,
 ) -> dict[str, list[str]]:
-    """Selects situational counter items strictly compatible with the build's damage profile."""
-    # Profiles:
-    # AD/Crit:
-    #   tanks: Lord Dominik's Regards (3036), Mortal Reminder (3033), Blade of the Ruined King (3153)
-    #   burst: Immortal Shieldbow (6673), Guardian Angel (3026), Bloodthirster (3072)
-    #   ap: Maw of Malmortius (3156), Wit's End (3091), Mercurial Scimitar (3139)
-    # AP:
-    #   tanks: Cryptbloom (3137), Void Staff (3135), Liandry's Torment (3151)
-    #   burst: Zhonya's Hourglass (3157), Banshee's Veil (3102)
-    #   ap: Banshee's Veil (3102), Kaenic Rookern (6701)
-    # On-Hit/Hybrid:
-    #   tanks: Terminus (3302), Blade of the Ruined King (3153), Lord Dominik's Regards (3036)
-    #   burst: Zhonya's Hourglass (3157), Guardian Angel (3026), Immortal Shieldbow (6673)
-    #   ap: Wit's End (3091), Banshee's Veil (3102), Maw of Malmortius (3156)
+    """Selects situational counter items compatible with the build.
 
+    With ``ranked`` (items measured with this core, best first) every item that serves
+    the purpose is a candidate and the data decides; otherwise the fixed list of the
+    damage profile is used. Items the shop does not sell are dropped.
+    """
+
+    def sold(iid: str) -> bool:
+        detail = item_details.get(iid)
+        if detail is None:
+            return not item_details
+        return bool((detail.get("gold") or {}).get("purchasable", True))
+
+    if ranked is not None:
+        purposes = {
+            # % penetration, % health and shredding
+            "vs_tanks": {"3036", "3033", "3302", "3153", "3135", "3137", "6653", "6694"},
+            # stasis, revive, shields and burst healing
+            "vs_burst": {"3157", "3026", "6673", "3102", "3072", "3053"},
+            # magic resistance
+            "vs_ap": {"3156", "3091", "3139", "3102", "2504"},
+        }
+        return {
+            key: [iid for iid in ranked if iid in wanted and iid not in chosen_ids and sold(iid)][:3]
+            for key, wanted in purposes.items()
+        }
+
+    # Fixed lists: Lord Dominik's 3036, Mortal Reminder 3033, BotRK 3153, Terminus 3302,
+    # Cryptbloom 3137, Void Staff 3135, Liandry's 6653, Shieldbow 6673, Guardian Angel
+    # 3026, Bloodthirster 3072, Zhonya's 3157, Banshee's 3102, Maw 3156, Wit's End 3091,
+    # Mercurial 3139.
     pools = {
         "ad_crit": {
             "vs_tanks": ["3036", "3033", "3153"],
@@ -219,9 +236,9 @@ def get_adaptive_counter_items(
             "vs_ap": ["3156", "3091", "3139"],
         },
         "ap_burst": {
-            "vs_tanks": ["3137", "3135", "3151"],
+            "vs_tanks": ["3137", "3135", "6653"],
             "vs_burst": ["3157", "3102"],
-            "vs_ap": ["3102", "6701"],
+            "vs_ap": ["3102", "3091"],
         },
         "on_hit_hybrid": {
             "vs_tanks": ["3302", "3153", "3036"],
@@ -233,6 +250,6 @@ def get_adaptive_counter_items(
     selected_pool = pools.get(profile, pools["ad_crit"])
     result = {}
     for key, ids in selected_pool.items():
-        filtered = [iid for iid in ids if iid not in chosen_ids]
+        filtered = [iid for iid in ids if iid not in chosen_ids and sold(iid)]
         result[key] = filtered[:2]
     return result

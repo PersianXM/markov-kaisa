@@ -17,8 +17,9 @@ from markov.engine.aggregation import (
     depth_baseline,
     scale_sample_floors,
 )
+from markov.engine.carryover import build_evidence
 from markov.engine.math_utils import normal_cdf, std_error
-from markov.engine.pooling import fetch_pooled, pool_tiers_for
+from markov.engine.pooling import fetch_earlier, fetch_pooled, pool_tiers_for, shares_games
 from markov.engine.stagewise import rank_paths
 
 
@@ -31,30 +32,36 @@ def previous_patches(patch: str, count: int) -> list[str]:
     return [f"{major}.{m}" for m in range(minor - 1, max(minor - 1 - count, 0), -1)]
 
 
-def pick_cores(sets: dict, cfg: dict) -> dict | None:
-    """Chooses the model core (max U over depth-3 paths) and the most-played core."""
+def pick_cores(sets: dict, cfg: dict, evidence=None) -> dict | None:
+    """Chooses the model core, the core this patch alone suggests, and the most-played core."""
     agg = actually_built(sets, 3)
     base = depth_baseline(agg)
     if base is None:
         return None
     total_n = champion_sample_n(sets)
     scaled, _ = scale_sample_floors(cfg, total_n)
-    rows = apply_share_floor(
-        rank_paths(
-            agg,
-            base,
-            base,
-            float(cfg.get("alpha_rank", 800)),
-            scaled["n_min_core"],
-            float(cfg.get("lambda_risk", 0.55)),
-        ),
-        total_n,
-        float(cfg.get("min_pick_share_core", 0.01)),
-    )
-    if not rows:
+
+    def best(carried) -> str | None:
+        rows = apply_share_floor(
+            rank_paths(
+                agg,
+                base,
+                base,
+                float(cfg.get("alpha_rank", 800)),
+                scaled["n_min_core"],
+                float(cfg.get("lambda_risk", 0.55)),
+                carried,
+            ),
+            total_n,
+            float(cfg.get("min_pick_share_core", 0.01)),
+        )
+        return rows[0][0] if rows else None
+
+    model = best(evidence)
+    if model is None:
         return None
     popular = max(agg.items(), key=lambda row: row[1][0])[0]
-    return {"model": rows[0][0], "popular": popular}
+    return {"model": model, "single": best(None), "popular": popular}
 
 
 def evaluate_core(sets: dict, path: str) -> dict | None:
@@ -69,15 +76,65 @@ def evaluate_core(sets: dict, path: str) -> dict | None:
     return {"n": games, "wr": wr, "base": base, "advantage": wr - base, "se": std_error(wr, games)}
 
 
+def _baselines(now: dict, later: dict, by_prefix: bool) -> dict:
+    """Pooled winrate per decision (whole depth, or per prefix) in both samples."""
+    sums: dict = {}
+    for side, agg in enumerate((now, later)):
+        for path, (games, wins) in agg.items():
+            cell = sums.setdefault(path.rsplit("_", 1)[0] if by_prefix else None, [[0.0, 0.0], [0.0, 0.0]])
+            cell[side][0] += games
+            cell[side][1] += wins
+    return {
+        key: tuple(w / n if n > 0 else None for n, w in cell) for key, cell in sums.items()
+    }
+
+
+def prediction_error(train: dict, test: dict, cfg: dict, evidence, min_games: float = 200) -> dict:
+    """Squared error of predicted path advantages on the next patch, noise removed.
+
+    Compares three forecasts for every 3-, 4- and 5-item path: the carried estimate,
+    the same shrinkage without carried evidence, and "no path differs". Values are
+    in squared winrate points, weighted by games; sampling noise of the test patch
+    is subtracted, so 0 is a perfect forecast.
+    """
+    alpha = float(cfg.get("alpha_rank", 800))
+    totals = {"carried": 0.0, "single": 0.0, "zero": 0.0}
+    weight = 0.0
+    for depth in (3, 4, 5):
+        now, later = actually_built(train, depth), actually_built(test, depth)
+        bases = _baselines(now, later, by_prefix=depth > 3)
+        for path, (games, wins) in later.items():
+            prefix = None if depth == 3 else path.rsplit("_", 1)[0]
+            base, test_base = bases.get(prefix, (None, None))
+            seen = now.get(path)
+            if games < min_games or base is None or test_base is None or not seen:
+                continue
+            truth = wins / games - test_base
+            noise = std_error(wins / games, games) ** 2
+            centre, strength = evidence.path_prior(path, base, alpha, seen, prefix)
+            guesses = {
+                "carried": (seen[1] + strength * centre) / (seen[0] + strength) - base,
+                "single": (seen[1] + alpha * base) / (seen[0] + alpha) - base,
+                "zero": 0.0,
+            }
+            for name, guess in guesses.items():
+                totals[name] += games * ((guess - truth) ** 2 - noise)
+            weight += games
+    return {**totals, "weight": weight}
+
+
 def run_backtest(
     cfg: dict,
     fetch: Callable[[dict, str, str], dict],
     patches: list[str],
+    warmup: list[str] | None = None,
 ) -> dict:
     """Runs the patch-to-patch backtest over consecutive ``patches`` (oldest first).
 
     Picks are made on the pooled sample the pipeline scores (the chosen rank plus
-    its neighbours) and judged on the chosen rank alone, one patch later.
+    its neighbours) with evidence carried from the patches before it, and judged on
+    the chosen rank alone, one patch later. ``warmup`` patches (oldest first) only
+    supply carried evidence; no pick is made on them.
     """
     tier = str(cfg["tier"])
     region = str(cfg.get("pool_region") or cfg["region"])
@@ -94,37 +151,87 @@ def run_backtest(
         except Exception as exc:  # noqa: BLE001 - a missing patch just shortens the test
             print(f"  patch {patch}: no data ({exc})")
 
+    warm = fetch_earlier(cfg, fetch, tiers, region, list(warmup or []))
+    prior_tier = str(cfg.get("prior_tier") or "")
+    use_prior = bool(prior_tier) and not shares_games(tiers, prior_tier)
+    keep = int(cfg.get("carry_patches", 4))
     pairs: list[dict] = []
-    for train, test in zip(patches, patches[1:]):
+    errors = {"carried": 0.0, "single": 0.0, "zero": 0.0, "weight": 0.0}
+    for index, (train, test) in enumerate(zip(patches, patches[1:])):
         if train not in pooled or test not in own:
             continue
-        picks = pick_cores(pooled[train], cfg)
+        past = [sample for _patch, sample in warm]
+        past += [pooled[p] for p in patches[:index] if p in pooled]
+        higher = None
+        if use_prior:
+            try:
+                higher = fetch({**cfg, "patch": train}, prior_tier, str(cfg.get("prior_region") or region))
+            except Exception as exc:  # noqa: BLE001 - only makes the pick more cautious
+                print(f"  {prior_tier.title()} {train} unavailable ({exc})")
+        evidence = build_evidence(cfg, past[-keep:] if keep > 0 else [], higher)
+        for name, value in prediction_error(pooled[train], own[test], cfg, evidence).items():
+            errors[name] += value
+        picks = pick_cores(pooled[train], cfg, evidence)
         if not picks:
             continue
-        model = evaluate_core(own[test], picks["model"])
-        popular = evaluate_core(own[test], picks["popular"])
-        if not model or not popular:
+        scored = {name: evaluate_core(own[test], path) for name, path in picks.items() if path}
+        if not scored.get("model") or not scored.get("popular"):
             continue
-        same = picks["model"] == picks["popular"]
-        diff = 0.0 if same else model["advantage"] - popular["advantage"]
-        se = 0.0 if same else math.sqrt(model["se"] ** 2 + popular["se"] ** 2)
         pairs.append(
             {
                 "train": train,
                 "test": test,
                 "model_core": picks["model"],
+                "single_core": picks["single"],
                 "popular_core": picks["popular"],
-                "same_pick": same,
-                "model": model,
-                "popular": popular,
-                "edge": diff,
-                "edge_se": se,
+                "same_pick": picks["model"] == picks["popular"],
+                "model": scored["model"],
+                "single": scored.get("single"),
+                "popular": scored["popular"],
+                **_edge(picks, scored, "popular"),
+                "vs_single": _edge(picks, scored, "single"),
             }
         )
 
-    informative = [row for row in pairs if not row["same_pick"] and row["edge_se"] > 0]
+    total = errors.pop("weight")
+    return {
+        "tier": tier,
+        "pool_tiers": tiers,
+        "region": region,
+        "champion": cfg.get("champion"),
+        "patches": patches,
+        "warmup": [patch for patch, _sample in warm],
+        "pairs": pairs,
+        "summary": _pooled_edge(pairs),
+        "summary_vs_single": _pooled_edge([row["vs_single"] for row in pairs]),
+        "prediction_error": (
+            {name: value / total * 1e4 for name, value in errors.items()} if total > 0 else None
+        ),
+        "note": (
+            "Edge = out-of-sample advantage of the model's core minus the most-played "
+            "core's, in winrate, measured in the chosen rank alone on the next patch. "
+            "It removes same-sample optimism and winner's curse, "
+            "not selection effects: who chooses a build still differs between builds."
+        ),
+    }
+
+
+def _edge(picks: dict, scored: dict, rival: str) -> dict:
+    """Advantage of the model's core over a rival pick on the test patch."""
+    if picks["model"] == picks.get(rival) or not scored.get(rival):
+        return {"edge": 0.0, "edge_se": 0.0}
+    model, other = scored["model"], scored[rival]
+    return {
+        "edge": model["advantage"] - other["advantage"],
+        "edge_se": math.sqrt(model["se"] ** 2 + other["se"] ** 2),
+    }
+
+
+def _pooled_edge(rows: list[dict]) -> dict:
+    """Inverse-variance average of the edges from pairs where the two picks differ."""
+    informative = [row for row in rows if row["edge_se"] > 0]
     summary: dict = {
-        "pairs": len(pairs),
+        "pairs": len(rows),
         "informative_pairs": len(informative),
         "edge": None,
         "edge_se": None,
@@ -136,18 +243,4 @@ def run_backtest(
         edge = sum(w * row["edge"] for w, row in zip(weights, informative)) / total
         se = math.sqrt(1.0 / total)
         summary.update({"edge": edge, "edge_se": se, "p_model_better": normal_cdf(edge / se)})
-    return {
-        "tier": tier,
-        "pool_tiers": tiers,
-        "region": region,
-        "champion": cfg.get("champion"),
-        "patches": patches,
-        "pairs": pairs,
-        "summary": summary,
-        "note": (
-            "Edge = out-of-sample advantage of the model's core minus the most-played "
-            "core's, in winrate, measured in the chosen rank alone on the next patch. "
-            "It removes same-sample optimism and winner's curse, "
-            "not selection effects: who chooses a build still differs between builds."
-        ),
-    }
+    return summary

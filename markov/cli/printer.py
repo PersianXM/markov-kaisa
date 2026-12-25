@@ -46,10 +46,28 @@ def print_backtest(cfg: dict, result: dict, items: dict[int, str]) -> None:
             f"({summary['informative_pairs']} of {summary['pairs']} pairs differ)  "
             f"P(model better)={summary['p_model_better']:.2f}"
         )
+    gain = result.get("summary_vs_single") or {}
+    if gain.get("edge") is not None:
+        print(
+            f"Edge over scoring each patch alone: {gain['edge']*100:+.2f} "
+            f"+/-{1.96*gain['edge_se']*100:.2f} "
+            f"({gain['informative_pairs']} of {gain['pairs']} pairs differ)"
+        )
+    elif gain.get("pairs"):
+        print("Carried evidence did not change the core on any pair.")
+    err = result.get("prediction_error")
+    if err:
+        print(
+            "Forecast error on the next patch, 3 to 5 item paths (squared points, lower is better):\n"
+            f"  carried evidence {err['carried']:.2f}   this patch alone {err['single']:.2f}   "
+            f"assume no difference {err['zero']:.2f}"
+        )
     print(result["note"])
 
 
-def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> None:
+def print_summary(
+    cfg: dict, decision: dict, dest: Path | None, index_path: Path | None
+) -> None:
     """Prints a comprehensive formatted summary of the build decision to stdout."""
     print()
     print("=" * 64)
@@ -81,6 +99,16 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
         f"         wr={core['wr']*100:.2f}%{base_txt}  "
         f"adv={core['delta']*100:+.2f}  U={core['U']*100:+.2f}  n={core['n']:.0f}"
     )
+
+    carried = ctx.get("carried") or {}
+    if carried.get("patches") or carried.get("higher_rank"):
+        sources = [f"patches {', '.join(carried['patches'])}"] if carried.get("patches") else []
+        if carried.get("higher_rank"):
+            sources.append(str(carried["higher_rank"]).title())
+        print(
+            f"         {' + '.join(sources)} predicted {carried['expected_advantage']*100:+.2f}, "
+            f"this patch measured {carried['measured_advantage']*100:+.2f}"
+        )
 
     # Evidence tier: which cores the data can and cannot separate
     tier = decision.get("core_tier") or []
@@ -221,6 +249,9 @@ def print_summary(cfg: dict, decision: dict, dest: Path, index_path: Path) -> No
             )
 
     champ_name = cfg.get("champion_name") or cfg.get("champion", "Kai'Sa").title()
+    if dest is None:
+        print("\nNothing was installed (--no-install). The item sets are in the output folder.")
+        return
     print(f"\nChampion file:\n  {dest}")
     print(f"Client index:\n  {index_path}")
     if league_client_running():

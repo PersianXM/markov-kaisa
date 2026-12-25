@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from markov.data.ddragon import is_boots, item_name
+from markov.data.ddragon import is_boots
 from markov.engine.aggregation import actually_built, depth_baseline
+from markov.engine.compat import ItemCompatibility
 from markov.engine.evolution import (
     determine_damage_profile,
     get_adaptive_counter_items,
@@ -19,12 +20,12 @@ from markov.engine.math_utils import (
 
 ITEMS_BY_TAG = {
     "hypercarry": ("3036", "3302", "3026"),
-    "tanky_dps": ("3036", "3153", "3302"),
+    "tanky_dps": ("3036", "3153", "3302", "3135", "3137"),
     "crit_adc": ("3026", "3036", "3072"),
     "poke_adc": ("3026", "3036"),
-    "ap_burst": ("3102", "3156", "3157"),
-    "tank": ("3036", "3302", "3153"),
-    "assassin": ("3026", "3156", "3139"),
+    "ap_burst": ("3102", "3156", "3091", "3157"),
+    "tank": ("3036", "3302", "3153", "3135", "3137"),
+    "assassin": ("3026", "3157", "6673", "3156"),
     "support": ("3026", "3102"),
     "generic": ("3026", "3036"),
 }
@@ -75,11 +76,14 @@ def rank_paths(
     alpha: float,
     n_min: float,
     lam: float = 0.55,
+    evidence=None,
 ) -> list[tuple[str, dict]]:
     """Ranks all paths at a given depth by utility U, filtering by sample floor n_min."""
     rows: list[tuple[str, dict]] = []
-    for path, (games, wins) in agg.items():
-        s = score(wins, games, p0, p_avg, alpha, n_min, lam)
+    for path, (games, _wins) in agg.items():
+        if games < n_min:
+            continue
+        s = score_path(agg, path, p0, p_avg, alpha, n_min, lam, evidence)
         if s and not s["reject"] and s["U"] is not None:
             rows.append((path, s))
     rows.sort(key=lambda row: row[1]["U"], reverse=True)
@@ -149,31 +153,43 @@ def list_boot_candidates(
     lam: float,
     n_min: float = 800,
     limit: int = 4,
+    evidence=None,
 ) -> list[dict]:
     """Lists and scores boot options compatible with the first two core items.
 
     Each option is scored against the pooled winrate of the competing boot paths
     (``p0`` / ``p_avg`` are only a fallback when there are none).
     """
-    a, b = first_two.split("_")[:2]
+    first, second = first_two.split("_")[:2]
+
+    def tally(sample: dict) -> dict[str, tuple[float, float]]:
+        # The same boots appear once per purchase order; those games belong together.
+        totals: dict[str, list[float]] = {}
+        for path, (games, wins) in actually_built(sample, 3, boot=True).items():
+            ids = path.split("_")
+            if first not in ids or second not in ids:
+                continue
+            for iid in ids:
+                if is_boots(items, iid):
+                    bucket = totals.setdefault(iid, [0.0, 0.0])
+                    bucket[0] += games
+                    bucket[1] += wins
+                    break
+        return {k: (v[0], v[1]) for k, v in totals.items()}
+
+    options = tally(itemsets)
+    base = depth_baseline(options, fallback=p_avg)
+    pair = "_".join(sorted((first, second)))
     found: list[dict] = []
-    seen: set[str] = set()
-    siblings = {
-        path: row
-        for path, row in actually_built(itemsets, 3, boot=True).items()
-        if a in path.split("_") and b in path.split("_")
-    }
-    base = depth_baseline(siblings, fallback=p_avg)
-    for path, (games, wins) in siblings.items():
-        ids = path.split("_")
-        s = score(wins, games, base, base, alpha, n_min, lam)
-        if not s or s["U"] is None:
-            continue
-        boots = [item_id for item_id in ids if is_boots(items, item_id)]
-        if not boots or boots[0] in seen:
-            continue
-        seen.add(boots[0])
-        found.append({"id": boots[0], "U": s["U"], "n": s["n"], "tilde": s["tilde"]})
+    for boots, (games, wins) in options.items():
+        centre, strength = base, alpha
+        if evidence is not None:
+            centre, strength = evidence.prior(
+                ("boots", pair), tally, boots, base, alpha, (games, wins)
+            )
+        s = score(wins, games, centre, base, strength, n_min, lam)
+        if s and s["U"] is not None:
+            found.append({"id": boots, "U": s["U"], "n": s["n"], "wr": s["wr"], "tilde": s["tilde"]})
     found.sort(key=lambda row: row["U"], reverse=True)
     return found[:limit]
 
@@ -271,8 +287,12 @@ def list_late_items(
     exclude: set[str] | None = None,
     lam: float = 0.55,
     limit: int = 1,
+    evidence=None,
 ) -> list[dict]:
-    """Lists and ranks late items extending a prefix path using hierarchical empirical Bayes."""
+    """Lists and ranks late items extending a prefix path using hierarchical empirical Bayes.
+
+    With ``evidence`` the higher rank is already part of it, so ``prior_agg`` is unused.
+    """
     exclude = exclude or set()
     found: list[dict] = []
     base = depth_baseline(silver_agg, prefix, fallback=p_avg)
@@ -283,10 +303,15 @@ def list_late_items(
         last = path.split("_")[-1]
         if last in exclude or games < n_min:
             continue
-        prior_row = lookup(prior_agg, path) if prior_base is not None else None
-        tilde = hierarchical_tilde((games, wins), prior_row, base, alpha, prior_base)
-        if tilde is None:
-            continue
+        if evidence is not None:
+            s = score_path(silver_agg, path, base, base, alpha, n_min, lam, evidence, prefix)
+            tilde, utility = s["tilde"], s["U"]
+        else:
+            prior_row = lookup(prior_agg, path) if prior_base is not None else None
+            tilde = hierarchical_tilde((games, wins), prior_row, base, alpha, prior_base)
+            if tilde is None:
+                continue
+            utility = late_utility(tilde, games, base, alpha, lam)
         found.append(
             {
                 "id": last,
@@ -295,130 +320,74 @@ def list_late_items(
                 "wr": wins / games,
                 "tilde": tilde,
                 "base": base,
-                "U": late_utility(tilde, games, base, alpha, lam),
+                "U": utility,
             }
         )
     found.sort(key=lambda row: row["U"], reverse=True)
     return found[:limit]
 
 
-def pick_sixth_legendary(
+def list_presence_items(
     silver_sets: dict,
     prior_sets: dict,
     core: str,
-    item4: str,
-    item5: str,
-    owned: set[str],
-    p0: float,
     p_avg: float,
     alpha: float,
     n_min: float,
     lam: float = 0.55,
-) -> dict | None:
-    """Picks the 6th legendary item using exact depth-6 data or late-presence fallback."""
-    prefix5 = f"{core}_{item4}_{item5}"
-    exact_list = list_late_items(
-        actually_built(silver_sets, 6),
-        actually_built(prior_sets, 6),
-        prefix5,
-        p0,
-        p_avg,
-        alpha,
-        n_min,
-        exclude=owned,
-        lam=lam,
-        limit=1,
-    )
-    if exact_list:
-        exact = exact_list[0]
-        exact["source"] = "itemSet6"
-        return exact
+    evidence=None,
+) -> list[dict]:
+    """Scores every legendary by the winrate of finished builds that hold it after ``core``.
 
-    def accumulate(itemsets: dict, depth: int, boot: bool) -> dict[str, list[float]]:
-        tallies: dict[str, list[float]] = {}
-        for path, (games, wins) in actually_built(itemsets, depth, boot=boot).items():
-            ids = path.split("_")
+    Lolalytics stops at five legendaries, so this stands in for item 6 and ranks the
+    situational swaps. Each finished build is counted once: the boots variant of the
+    API lists the same games again.
+    """
+    core_ids = set(core.split("_"))
+
+    def tally(sample: dict) -> dict[str, tuple[float, float]]:
+        totals: dict[str, list[float]] = {}
+        for path, (games, wins) in actually_built(sample, 5).items():
             if not path.startswith(core + "_"):
                 continue
-            for iid in ids:
-                if iid in owned:
+            for iid in set(path.split("_")) - core_ids:
+                if is_boots({}, iid):
                     continue
-                bucket = tallies.setdefault(iid, [0.0, 0.0])
+                bucket = totals.setdefault(iid, [0.0, 0.0])
                 bucket[0] += games
                 bucket[1] += wins
-        return tallies
+        return {k: (v[0], v[1]) for k, v in totals.items()}
 
-    silver_t = accumulate(silver_sets, 5, False)
-    prior_t = accumulate(prior_sets, 5, False)
-    for extra_s, extra_p in (
-        (accumulate(silver_sets, 6, True), accumulate(prior_sets, 6, True)),
-    ):
-        for iid, (g, w) in extra_s.items():
-            bucket = silver_t.setdefault(iid, [0.0, 0.0])
-            bucket[0] += g
-            bucket[1] += w
-        for iid, (g, w) in extra_p.items():
-            bucket = prior_t.setdefault(iid, [0.0, 0.0])
-            bucket[0] += g
-            bucket[1] += w
-
-    base = depth_baseline({k: (v[0], v[1]) for k, v in silver_t.items()}, fallback=p_avg)
-    prior_base = depth_baseline({k: (v[0], v[1]) for k, v in prior_t.items()})
-
-    best: dict | None = None
-    for iid, (games, wins) in silver_t.items():
+    options = tally(silver_sets)
+    base = depth_baseline(options, fallback=p_avg)
+    prior_options = tally(prior_sets) if evidence is None else {}
+    prior_base = depth_baseline(prior_options)
+    rows: list[dict] = []
+    for iid, (games, wins) in options.items():
         if games < n_min:
             continue
-        prior = tuple(prior_t[iid]) if iid in prior_t and prior_base is not None else None
-        tilde = hierarchical_tilde((games, wins), prior, base, alpha, prior_base)
-        if tilde is None:
-            continue
-        utility = late_utility(tilde, games, base, alpha, lam)
-        cand = {
-            "id": iid,
-            "path": f"{prefix5}_{iid}",
-            "n": games,
-            "wr": wins / games,
-            "tilde": tilde,
-            "U": utility,
-            "source": "late-presence",
-        }
-        if best is None or utility > best["U"]:
-            best = cand
-    return best
-
-
-def list_sixth_candidates(
-    silver_sets: dict,
-    prior_sets: dict,
-    core: str,
-    item4: str,
-    item5: str,
-    owned: set[str],
-    p0: float,
-    p_avg: float,
-    alpha: float,
-    n_min: float,
-    lam: float,
-    limit: int = 3,
-) -> list[dict]:
-    """Lists candidate 6th items by iteratively picking the best remaining."""
-    one = pick_sixth_legendary(
-        silver_sets, prior_sets, core, item4, item5, owned, p0, p_avg, alpha, n_min, lam
-    )
-    if not one:
-        return []
-    rows = [one]
-    blocked = set(owned)
-    blocked.add(one["id"])
-    for _ in range(limit - 1):
-        nxt = pick_sixth_legendary(
-            silver_sets, prior_sets, core, item4, item5, blocked, p0, p_avg, alpha, n_min, lam
+        if evidence is not None:
+            centre, strength = evidence.prior(
+                ("presence", core), tally, iid, base, alpha, (games, wins)
+            )
+            s = score(wins, games, centre, base, strength, n_min, lam)
+            tilde, utility = s["tilde"], s["U"]
+        else:
+            row = prior_options.get(iid) if prior_base is not None else None
+            tilde = hierarchical_tilde((games, wins), row, base, alpha, prior_base)
+            utility = late_utility(tilde, games, base, alpha, lam)
+        rows.append(
+            {
+                "id": iid,
+                "n": games,
+                "wr": wins / games,
+                "tilde": tilde,
+                "base": base,
+                "U": utility,
+                "source": "late-presence",
+            }
         )
-        if not nxt:
-            break
-        rows.append(nxt)
-        blocked.add(nxt["id"])
+    rows.sort(key=lambda row: row["U"], reverse=True)
     return rows
 
 
@@ -433,127 +402,149 @@ def joint_finish(
     alpha: float,
     lam: float,
     cfg: dict,
+    evidence=None,
+    compat: ItemCompatibility | None = None,
 ) -> dict:
     """Searches over all combinations of boots, items 4-6 to find the optimal joint finish.
 
     Every term is an advantage over the sibling options at that slot. A slot filled
     by a "most common" fallback has no measured U; it gets ``unknown_utility`` so it
-    cannot beat a measured option just by lacking data.
+    cannot beat a measured option just by lacking data. Items that exclude each other
+    are never combined.
     """
     unknown = unknown_utility(p_avg, alpha, lam)
+    compat = compat or ItemCompatibility([silver])
+    core_ids = core.split("_")
 
     def u_of(row: dict) -> float:
         if row.get("fallback") or row.get("U") is None:
             return unknown
         return row["U"]
 
+    def fallback(row: dict | None, default: str, owned: set[str]) -> dict:
+        """The most common option, or a default that fits what is already owned."""
+        if row:
+            return row
+        choices = [default, "3157", "3026", "3089", "3036", "3072", "3031"]
+        chosen = next((i for i in choices if i not in owned and compat.fits(i, owned)), default)
+        return {"id": chosen, "U": None, "n": 0, "fallback": True, "source": "default"}
+
+    # Boots do not interact with the other slots, so the best pair is best everywhere.
     boots = list_boot_candidates(
-        items, silver, pair, p0, p_avg, alpha, lam, float(cfg.get("n_min_boots", 800)), 4
+        items, silver, pair, p0, p_avg, alpha, lam, float(cfg.get("n_min_boots", 800)), 1, evidence
     )
-    if not boots:
-        boots = [
-            most_common_extension(actually_built(silver, 3, boot=True), pair)
-            or {"id": "3006", "U": None, "n": 0, "fallback": True, "source": "most_common"}
-        ]
+    if boots:
+        boot = boots[0]
+    else:
+        seen = {
+            iid: games
+            for path, (games, _wins) in sorted(
+                actually_built(silver, 3, boot=True).items(), key=lambda row: row[1][0]
+            )
+            if set(pair.split("_")) <= set(path.split("_"))
+            for iid in path.split("_")
+            if is_boots(items, iid)
+        }
+        boot = {
+            "id": max(seen, key=seen.get) if seen else "3006",
+            "U": None,
+            "n": max(seen.values()) if seen else 0,
+            "fallback": True,
+            "source": "most_common",
+        }
+
+    silver4 = actually_built(silver, 4)
+    silver5 = actually_built(silver, 5)
+    prior4 = actually_built(prior, 4)
+    prior5 = actually_built(prior, 5)
+    core_set = set(core_ids)
 
     i4s = list_late_items(
-        actually_built(silver, 4),
-        actually_built(prior, 4),
-        core,
-        p0,
-        p_avg,
-        alpha,
-        cfg["n_min_item4"],
-        set(),
-        lam,
-        5,
-    )
-    if not i4s:
-        i4s = [
-            most_common_extension(actually_built(silver, 4), core)
-            or {"id": "3157", "U": None, "n": 0, "fallback": True, "source": "most_common"}
-        ]
+        silver4, prior4, core, p0, p_avg, alpha, cfg["n_min_item4"], core_set, lam, 5, evidence
+    ) or [fallback(most_common_extension(silver4, core, core_set), "3157", core_set)]
 
-    silver5 = actually_built(silver, 5)
-    prior5 = actually_built(prior, 5)
-    base5 = depth_baseline(silver5, core, fallback=p_avg)
+    base45 = depth_baseline(silver5, core, fallback=p_avg)
+    # Counter items are situational and therefore rarer than a regular sixth item.
+    swap_floor = max(5.0, float(cfg["n_min_item6"]) / 5.0)
+    swaps = list_presence_items(silver, prior, core, p_avg, alpha, swap_floor, lam, evidence)
+    presence = [row for row in swaps if row["n"] >= cfg["n_min_item6"]]
     best = None
-    leftovers: list[dict] = []
-
-    for boot in boots:
-        for i4 in i4s:
-            i5s = list_late_items(
+    for i4 in i4s:
+        owned4 = core_set | {i4["id"]}
+        prefix = f"{core}_{i4['id']}"
+        i5s = list_late_items(
+            silver5, prior5, prefix, p0, p_avg, alpha, cfg["n_min_item5"], owned4, lam, 4, evidence
+        ) or [fallback(most_common_extension(silver5, prefix, owned4), "3089", owned4)]
+        for i5 in i5s:
+            owned = owned4 | {i5["id"]}
+            i6 = next(
+                (r for r in presence if r["id"] not in owned and compat.fits(r["id"], owned)), None
+            )
+            if i6 is None:
+                common = most_common_sixth(silver, core, owned)
+                if common and not compat.fits(common["id"], owned):
+                    common = None
+                i6 = fallback(common, "4645", owned)
+            scored45 = score_path(
                 silver5,
-                prior5,
-                f"{core}_{i4['id']}",
-                p0,
-                p_avg,
+                f"{prefix}_{i5['id']}",
+                base45,
+                base45,
                 alpha,
                 cfg["n_min_item5"],
-                {i4["id"]},
                 lam,
-                4,
+                evidence,
+                core,
             )
-            if not i5s:
-                i5s = [
-                    most_common_extension(silver5, f"{core}_{i4['id']}", {i4["id"]})
-                    or {"id": "3089", "U": None, "n": 0, "fallback": True, "source": "most_common"}
-                ]
-            leftovers.extend(i5s)
-            for i5 in i5s:
-                owned = set(core.split("_") + [boot["id"], i4["id"], i5["id"]])
-                i6s = list_sixth_candidates(
-                    silver,
-                    prior,
-                    core,
-                    i4["id"],
-                    i5["id"],
-                    owned,
-                    p0,
-                    p_avg,
-                    alpha,
-                    cfg["n_min_item6"],
-                    lam,
-                    3,
-                )
-                if not i6s:
-                    i6s = [
-                        most_common_sixth(silver, core, owned)
-                        or {"id": "4645", "U": None, "n": 0, "fallback": True, "source": "most_common"}
-                    ]
-                leftovers.extend(i6s)
-                for i6 in i6s:
-                    path45 = f"{core}_{i4['id']}_{i5['id']}"
-                    scored45 = score_path(
-                        silver5, path45, base5, base5, alpha, cfg["n_min_item5"], lam
-                    )
-                    if scored45 and scored45["U"] is not None:
-                        u45 = scored45["U"]
-                    else:
-                        # Exact pair below the floor: fall back to the two slots'
-                        # own scores, so an unmeasured 5th item still costs.
-                        u45 = 0.5 * (u_of(i4) + u_of(i5))
-                    u_joint = 0.50 * u45 + 0.25 * u_of(boot) + 0.25 * u_of(i6)
-                    cand = {
-                        "boots": boot,
-                        "item4": i4,
-                        "item5": i5,
-                        "item6": i6,
-                        "u_joint": u_joint,
-                        "u45": u45,
-                    }
-                    if best is None or u_joint > best["u_joint"]:
-                        best = cand
+            if scored45 and scored45["U"] is not None:
+                u45 = scored45["U"]
+            else:
+                # Exact pair below the floor: fall back to the two slots' own
+                # scores, so an unmeasured 5th item still costs.
+                u45 = 0.5 * (u_of(i4) + u_of(i5))
+            u_joint = 0.50 * u45 + 0.25 * u_of(boot) + 0.25 * u_of(i6)
+            if best is None or u_joint > best["u_joint"]:
+                best = {
+                    "boots": boot,
+                    "item4": i4,
+                    "item5": i5,
+                    "item6": i6,
+                    "u_joint": u_joint,
+                    "u45": u45,
+                }
 
     assert best is not None
-    best["leftovers"] = leftovers
+    # Best first: the general swaps, and the wider list the counter branches choose from.
+    best["leftovers"] = [row for row in presence if compat.fits(row["id"], core_ids)]
+    best["counter_pool"] = [row["id"] for row in swaps if compat.fits(row["id"], core_ids)]
     return best
 
 
-def champion_tags(cid: int, default_lane: str | None = None) -> set[str]:
-    """Returns archetype tags for a champion ID."""
+# Riot's champion classes mapped to the threat they pose to a marksman.
+CLASS_THREATS = {
+    "Mage": "ap_burst",
+    "Assassin": "assassin",
+    "Tank": "tank",
+    "Fighter": "tank",
+    "Marksman": "crit_adc",
+    "Support": "support",
+}
+
+
+def champion_tags(
+    cid: int,
+    default_lane: str | None = None,
+    classes: dict[int, list[str]] | None = None,
+) -> set[str]:
+    """Returns archetype tags for a champion ID.
+
+    Hand-made tags win, then Riot's main class, then a guess from the lane.
+    """
     if cid in CHAMP_TAGS:
         return set(CHAMP_TAGS[cid])
+    main = next(iter((classes or {}).get(cid) or []), None)
+    if main in CLASS_THREATS:
+        return {CLASS_THREATS[main]}
     lane = (default_lane or "").lower()
     if lane == "bottom":
         return {"crit_adc"}
@@ -566,10 +557,22 @@ def champion_tags(cid: int, default_lane: str | None = None) -> set[str]:
     return {"generic"}
 
 
-def items_for_tags(tags: set[str], chosen: set[str], limit: int = 3) -> list[str]:
-    """Returns situational item IDs appropriate for given archetype tags."""
+def items_for_tags(
+    tags: set[str],
+    chosen: set[str],
+    limit: int = 3,
+    ranked: list[str] | None = None,
+) -> list[str]:
+    """Returns situational item IDs appropriate for given archetype tags.
+
+    ``ranked`` lists the items measured with this core, best first. When given, only
+    those are offered, so a build never gets a swap nobody finishes it with.
+    """
     picked: list[str] = []
-    for tag in tags:
+    if ranked is not None:
+        wanted = {iid for tag in tags for iid in ITEMS_BY_TAG.get(tag, ())}
+        return [iid for iid in ranked if iid in wanted and iid not in chosen][:limit]
+    for tag in sorted(tags):
         for iid in ITEMS_BY_TAG.get(tag, ()):
             if iid in chosen or iid in picked:
                 continue
@@ -603,8 +606,14 @@ def live_matchup_branches(
     payload: dict | None = None,
     item_details: dict[str, dict] | None = None,
     core_ids: list[str] | None = None,
+    ranked: list[str] | None = None,
+    classes: dict[int, list[str]] | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """Build pre-game late-item branches from live Lolalytics counters with damage-profile adaptivity."""
+    """Build pre-game late-item branches from live Lolalytics counters with damage-profile adaptivity.
+
+    ``ranked`` (items measured with this core, best first) limits every branch to
+    swaps that players of this core really finish.
+    """
     if payload is None:
         try:
             from markov.data.lolalytics import fetch_counters
@@ -637,13 +646,13 @@ def live_matchup_branches(
             }
         )
     if not weak_rows:
-        ranked = []
+        by_winrate = []
         for row in rows:
             games = float(row.get("n") or 0)
             if games < n_min:
                 continue
             cid = int(row["cid"])
-            ranked.append(
+            by_winrate.append(
                 {
                     "id": cid,
                     "name": champions.get(cid, str(cid)),
@@ -652,8 +661,8 @@ def live_matchup_branches(
                     "lane": row.get("defaultLane") or "bottom",
                 }
             )
-        ranked.sort(key=lambda r: (r["vs_wr"], -r["n"]))
-        weak_rows = ranked[:weak_limit]
+        by_winrate.sort(key=lambda r: (r["vs_wr"], -r["n"]))
+        weak_rows = by_winrate[:weak_limit]
     else:
         weak_rows.sort(key=lambda r: (r["vs_wr"], -r["n"]))
         weak_rows = weak_rows[:weak_limit]
@@ -662,8 +671,8 @@ def live_matchup_branches(
     if weak_rows:
         tags: set[str] = set()
         for row in weak_rows:
-            tags |= champion_tags(row["id"], row.get("lane"))
-        ids = items_for_tags(tags, chosen, limit=3)
+            tags |= champion_tags(row["id"], row.get("lane"), classes)
+        ids = items_for_tags(tags, chosen, limit=3, ranked=ranked)
         label = "/".join(short_champ_name(row["name"]) for row in weak_rows)
         branches.append(
             {
@@ -681,7 +690,7 @@ def live_matchup_branches(
         damage_profile = determine_damage_profile(core_ids, item_details)
 
     adaptive_items = get_adaptive_counter_items(
-        damage_profile, chosen, item_details or {}
+        damage_profile, chosen, item_details or {}, ranked
     )
 
     archetype_titles = {
