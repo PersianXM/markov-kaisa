@@ -52,7 +52,12 @@ from markov.engine.pooling import (
     shares_games,
 )
 from markov.engine.stagewise import joint_finish, live_matchup_branches, rank_paths
-from markov.engine.validation import active_blacklist, last_selected_core, load_history
+from markov.engine.validation import (
+    active_blacklist,
+    last_finish,
+    last_selected_core,
+    load_history,
+)
 
 
 def _load_sample(
@@ -272,8 +277,22 @@ def build_decision(
     pair = "_".join(selected_core.split("_")[:2])
     item1 = selected_core.split("_")[0]
     finished = joint_finish(
-        items, silver, prior, selected_core, pair, b3, b3, alpha, lam, cfg, evidence, compat
+        items,
+        silver,
+        prior,
+        selected_core,
+        pair,
+        b3,
+        b3,
+        alpha,
+        lam,
+        cfg,
+        evidence,
+        compat,
+        last_finish(history, selected_core, cfg.get("tier"), cfg.get("champion")),
     )
+    finish_choice = finished["finish_choice"]
+    print(f"Items 4-5: {finish_choice['items45']}  item 6: {finish_choice['item6']}")
     # What the past alone predicted for this core, next to what this patch measured.
     expected, strength = evidence.path_prior(selected_core, b3, alpha, agg3.get(selected_core))
     carried = {
@@ -425,6 +444,7 @@ def build_decision(
             "baselines": {"item1": b1, "pair": b2, "core": b3},
             "tie_confidence": confidence,
             "core_choice": core_reason,
+            "finish_choice": finish_choice,
             "alpha": alpha,
             "lambda": lam,
             "hyper": hyper,

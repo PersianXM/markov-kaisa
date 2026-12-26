@@ -71,6 +71,27 @@ def last_selected_core(
     return None
 
 
+def last_finish(
+    history: list[dict], core: str, tier: str | None, champion: str | None
+) -> tuple[str, str, str] | None:
+    """Returns items 4-6 of the most recent run for this tier and champion.
+
+    None when that run chose another core: its late items say nothing about this one.
+    """
+    for row in reversed(history):
+        if row.get("tier") != tier or row.get("champion", "kaisa") != champion:
+            continue
+        selection = row.get("selection") or {}
+        if not selection.get("core"):
+            continue
+        # The buy order is item 1, boots, items 2 and 3, then items 4-6.
+        order = selection.get("buy_order") or []
+        if selection["core"] != core or len(order) != 7:
+            return None
+        return tuple(str(iid) for iid in order[4:])
+    return None
+
+
 def verdict_from_delta(delta_u: float | None) -> str:
     """Maps a delta-U value to a human-readable verdict string."""
     if delta_u is None:

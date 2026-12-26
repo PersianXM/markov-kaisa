@@ -37,6 +37,7 @@
   "min_pick_share_core": 0.01,
   "swap_slack": 0.01,
   "tie_confidence": 0.90,
+  "finish_confidence": 0.80,
   "fade_blacklist_streak": 3,
   "fade_blacklist_days": 7,
   "gem_alpha_scale": 0.25,

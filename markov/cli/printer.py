@@ -127,8 +127,14 @@ def print_summary(
             "top_u": "highest U",
             "kept_previous_tied": "previous default kept: still tied with the top core",
             "switched_clear_evidence": "switched: the previous default is clearly behind",
+            "kept_previous_measured": "previous choice kept: the alternative has no measured score",
+            "fallback": "most common option (too little data to score)",
         }
         print(f"  Default: {reasons.get(ctx.get('core_choice'), ctx.get('core_choice'))}")
+        for slot, label in (("items45", "Items 4-5"), ("item6", "Item 6")):
+            why = (ctx.get("finish_choice") or {}).get(slot)
+            if why:
+                print(f"  {label}: {reasons.get(why, why)}")
         hyper = ctx.get("hyper") or {}
         if hyper.get("top_core_votes") is not None:
             print(

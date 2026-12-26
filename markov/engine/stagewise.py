@@ -15,8 +15,10 @@ from markov.engine.math_utils import (
     hierarchical_tilde,
     late_utility,
     lookup,
+    prob_better,
     score,
     score_path,
+    std_error,
     unknown_utility,
 )
 
@@ -387,12 +389,34 @@ def list_presence_items(
                 "tilde": tilde,
                 "base": base,
                 "U": utility,
+                "sd": std_error(tilde, games + strength),
                 "best_case": tilde - base + ci95(tilde, games + strength),
                 "source": "late-presence",
             }
         )
     rows.sort(key=lambda row: row["U"], reverse=True)
     return rows
+
+
+def _settle(ranked: list[dict], measured, is_previous, confidence: float) -> tuple[dict, str]:
+    """Picks the first of the options (best first) unless the previous one is still tied with it.
+
+    ``measured`` returns an option's score dict (tilde, sd) or None. An option is tied
+    while P(first is better) stays below ``confidence``.
+    """
+    top = ranked[0]
+    previous = next((row for row in ranked if is_previous(row)), None)
+    if previous is None or previous is top:
+        return top, "top_u"
+    lead, held = measured(top), measured(previous)
+    if held is None:
+        return top, "top_u"
+    if lead is None:
+        # The first option is only a "most common" guess; the previous one was measured.
+        return previous, "kept_previous_measured"
+    if prob_better(lead["tilde"], lead["sd"], held["tilde"], held["sd"]) < confidence:
+        return previous, "kept_previous_tied"
+    return top, "switched_clear_evidence"
 
 
 def joint_finish(
@@ -408,6 +432,7 @@ def joint_finish(
     cfg: dict,
     evidence=None,
     compat: ItemCompatibility | None = None,
+    previous: tuple[str, str, str] | None = None,
 ) -> dict:
     """Searches over all combinations of boots, items 4-6 to find the optimal joint finish.
 
@@ -415,6 +440,10 @@ def joint_finish(
     by a "most common" fallback has no measured U; it gets ``unknown_utility`` so it
     cannot beat a measured option just by lacking data. Items that exclude each other
     are never combined.
+
+    Late slots are thin, so the best score often leads by less than its noise. Items 4
+    and 5 (in order), then item 6, are therefore settled like the core: ``previous``
+    (last run's items 4-6 for this core) stays while it is tied with the best finish.
     """
     unknown = unknown_utility(p_avg, alpha, lam)
     compat = compat or ItemCompatibility([silver])
@@ -472,18 +501,40 @@ def joint_finish(
     swap_floor = max(5.0, float(cfg["n_min_item6"]) / 5.0)
     swaps = list_presence_items(silver, prior, core, p_avg, alpha, swap_floor, lam, evidence)
     presence = [row for row in swaps if row["n"] >= cfg["n_min_item6"]]
-    best = None
+    # The previous finish stays in the running when it drops off the shortlist or under
+    # the sample floor; its wider interval already accounts for the thinner sample.
+    held4, held5 = previous[:2] if previous else (None, None)
+    held_floor = min(20.0, float(cfg["n_min_item5"]))
+    if held4 and all(row["id"] != held4 for row in i4s):
+        i4s += [
+            row
+            for row in list_late_items(
+                silver4, prior4, core, p0, p_avg, alpha, held_floor, core_set, lam, 99, evidence
+            )
+            if row["id"] == held4
+        ]
+
+    finishes: list[dict] = []
     for i4 in i4s:
         owned4 = core_set | {i4["id"]}
         prefix = f"{core}_{i4['id']}"
         i5s = list_late_items(
             silver5, prior5, prefix, p0, p_avg, alpha, cfg["n_min_item5"], owned4, lam, 4, evidence
         ) or [fallback(most_common_extension(silver5, prefix, owned4), "3089", owned4)]
+        if i4["id"] == held4 and all(row["id"] != held5 for row in i5s):
+            i5s += [
+                row
+                for row in list_late_items(
+                    silver5, prior5, prefix, p0, p_avg, alpha, held_floor, owned4, lam, 99, evidence
+                )
+                if row["id"] == held5
+            ]
         for i5 in i5s:
             owned = owned4 | {i5["id"]}
-            i6 = next(
-                (r for r in presence if r["id"] not in owned and compat.fits(r["id"], owned)), None
-            )
+            sixths = [
+                r for r in presence if r["id"] not in owned and compat.fits(r["id"], owned)
+            ]
+            i6 = sixths[0] if sixths else None
             if i6 is None:
                 common = most_common_sixth(silver, core, owned)
                 if common and not compat.fits(common["id"], owned):
@@ -495,7 +546,7 @@ def joint_finish(
                 base45,
                 base45,
                 alpha,
-                cfg["n_min_item5"],
+                held_floor if (i4["id"], i5["id"]) == (held4, held5) else cfg["n_min_item5"],
                 lam,
                 evidence,
                 core,
@@ -507,17 +558,38 @@ def joint_finish(
                 # scores, so an unmeasured 5th item still costs.
                 u45 = 0.5 * (u_of(i4) + u_of(i5))
             u_joint = 0.50 * u45 + 0.25 * u_of(boot) + 0.25 * u_of(i6)
-            if best is None or u_joint > best["u_joint"]:
-                best = {
+            finishes.append(
+                {
                     "boots": boot,
                     "item4": i4,
                     "item5": i5,
                     "item6": i6,
                     "u_joint": u_joint,
                     "u45": u45,
+                    "sixths": sixths,
+                    "pair": scored45 if scored45 and scored45["U"] is not None else None,
                 }
+            )
 
-    assert best is not None
+    finishes.sort(key=lambda row: row["u_joint"], reverse=True)
+    confidence = float(cfg.get("finish_confidence", 0.80))
+    best, reason45 = _settle(
+        finishes,
+        lambda row: row["pair"],
+        lambda row: (row["item4"]["id"], row["item5"]["id"]) == (held4, held5),
+        confidence,
+    )
+    sixths = best.pop("sixths")
+    best.pop("pair")
+    reason6 = "fallback"
+    if sixths:
+        best["item6"], reason6 = _settle(
+            sixths, lambda row: row, lambda row: bool(previous) and row["id"] == previous[2], confidence
+        )
+    best["u_joint"] = (
+        0.50 * best["u45"] + 0.25 * u_of(best["boots"]) + 0.25 * u_of(best["item6"])
+    )
+    best["finish_choice"] = {"items45": reason45, "item6": reason6}
     # Best first: the general swaps, and the wider list the counter branches choose from.
     # A swap replaces one of items 4-6, so it has to fit the core and at least two of
     # them. Counter items are bought in hard games, hence some slack before the data

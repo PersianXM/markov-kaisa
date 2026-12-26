@@ -57,7 +57,7 @@ def payload(scale: float = 1.0, good: float = 0.56, bad: float = 0.50) -> dict:
     }
 
 
-def decide(samples: dict[str, dict], live: str = "17.2") -> dict:
+def decide(samples: dict[str, dict], live: str = "17.2", history: list | None = None) -> dict:
     """Runs the real pipeline with only the network and the disk replaced."""
 
     def fetch(cfg, tier, region):
@@ -75,7 +75,7 @@ def decide(samples: dict[str, dict], live: str = "17.2") -> dict:
         "fetch_champion_page": lambda cfg: PAGE, "fetch_counters": lambda cfg: {},
         "load_champions": lambda: {}, "load_champion_classes": lambda: {},
         "load_item_details": lambda refresh=False: DETAILS,
-        "load_history": lambda: [], "active_blacklist": lambda *a: set(),
+        "load_history": lambda: history or [], "active_blacklist": lambda *a: set(),
         "fetch_baseline": lambda cfg, html: (0.5, 0.5),
     }  # fmt: skip
     with contextlib.ExitStack() as stack:
@@ -102,6 +102,48 @@ class TestInstalledSet(unittest.TestCase):
             ["3087", "3020", "3124", "3115", "3089", "3157", "4645"],
         )
         self.assertEqual(blocks["Starting"], ["1056", "2003"])
+
+
+class TestLateItemsHoldSteady(unittest.TestCase):
+    """GOOD_3089_3157 scores best; what happens depends on what was installed before."""
+
+    BEST = ["3089", "3157", "4645"]
+
+    def late(self, finish, core=GOOD, tier="silver", extra=()):
+        one, two, three = core.split("_")
+        entry = {
+            "date": "2026-12-24", "champion": "kaisa", "tier": tier,
+            "selection": {"core": core, "buy_order": [one, "3020", two, three, *finish]},
+        }  # fmt: skip
+        samples = {patch: payload() for patch in PATCHES}
+        for sample in samples.values():
+            sample["itemSet5"] += [list(row) for row in extra]
+        decision = decide(samples, history=[entry])
+        self.assertEqual(decision["core"]["path"], GOOD)
+        return [row["id"] for row in decision["buy_order"][4:]], decision["context"]["finish_choice"]
+
+    # As good as the best finish within noise, on fewer games.
+    TIED = [f"{GOOD}_4645_3089", 700, 413]
+
+    def test_a_tied_finish_is_kept(self):
+        late, why = self.late(["4645", "3089", "3157"], extra=[self.TIED])
+        self.assertEqual(late[:2], ["4645", "3089"])
+        self.assertEqual(why["items45"], "kept_previous_tied")
+
+    def test_without_that_history_the_best_finish_wins(self):
+        for change in ({"core": BAD}, {"tier": "gold"}):
+            with self.subTest(change):
+                late, why = self.late(["4645", "3089", "3157"], extra=[self.TIED], **change)
+                self.assertEqual((late, why["items45"]), (self.BEST, "top_u"))
+
+    def test_a_clearly_worse_finish_is_replaced(self):
+        late, why = self.late(["3157", "4645", "3089"])
+        self.assertEqual(late, self.BEST)
+        self.assertEqual(why["items45"], "switched_clear_evidence")
+
+    def test_items_nobody_builds_any_more_are_replaced(self):
+        late, _why = self.late(["9998", "9999", "9997"])
+        self.assertEqual(late, self.BEST)
 
 
 class TestSeasonBoundary(unittest.TestCase):

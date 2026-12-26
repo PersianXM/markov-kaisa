@@ -220,6 +220,7 @@ Edit `config.json` for paths and floors. Champion and rank do **not** belong the
 | `lambda_risk` | CI penalty weight (fixed, not tuned on U) | `0.55` |
 | `swap_slack` | Hide a swap once the data puts it this far below the other late items | `0.01` |
 | `tie_confidence` | P(top core is better) needed before a core stops counting as tied | `0.90` |
+| `finish_confidence` | The same for items 4–5 and item 6: the last run's choice stays until another is better with this probability | `0.80` |
 | `n_min_*` | Hard sample floors by stage (scale on fresh patches) | varies |
 | `min_pick_share_*` | Drop rare paths below this share | varies |
 | `fade_blacklist_streak` | Consecutive faded days before blacklisting a core | `3` |
@@ -342,6 +343,17 @@ The core is fixed first (see *Ties and the default core*). Joint finish then pic
 $$
 U_{\mathrm{joint}} = \tfrac12 U_{45} + \tfrac14 U_{\mathrm{boots}} + \tfrac14 U_{6}
 $$
+
+Late slots have few games, so the best score often leads by less than its noise. The last run's items 4–5 (as an ordered pair) and then its item 6 are therefore kept while $P(\text{best is better}) < $ `finish_confidence`, provided the core is the same. A choice that drops under the sample floor stays comparable down to 20 games.
+
+Measured on the 8 most-played cores of Kai'Sa and Tristana, choosing on one patch and scoring on the next (patches 16.18 to 16.24):
+
+| | Finish changed between patches | Items 4–5 vs always taking the top score |
+|---|---|---|
+| Kai'Sa | 58% → 18% | +2.45 points |
+| Tristana | 62% → 12% | +0.59 points |
+
+The threshold was chosen on these same patches, and the winrate differences are small-sample numbers. Read them as "holding does not cost winrate", not as a gain. With only 10% of a patch's games, holding a Tristana item 6 did about 0.7 points worse.
 
 ### Carried evidence
 
